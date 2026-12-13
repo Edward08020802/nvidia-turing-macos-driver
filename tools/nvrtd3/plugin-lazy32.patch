@@ -1,0 +1,800 @@
+diff -ru a/NVMTLDevice.m b/NVMTLDevice.m
+--- a/NVMTLDevice.m	2026-12-06 19:55:06
++++ b/NVMTLDevice.m	2026-12-06 19:56:33
+@@ -86,6 +86,10 @@
+ #define fopen(p, m) nvmtl_rel_fopen(p, m)
+ #endif
+ int nvmtl_vk_init(void);
++int nvmtl_vk_init_device(void);   /* nvrtd3 lazy device: make the Vulkan device now (nvmtl_vk.c) */
++int nvmtl_vk_lazy(void);
++/* every NVMTLDevice method that is not a pure capability answer needs the Vulkan device: make it here when it was deferred */
++#define NVMTL_LAZY_DEVICE() do { if (nvmtl_vk_lazy()) (void)nvmtl_vk_init_device(); } while (0)
+ static uint32_t nvmtl_gl_uniform_index(id function);
+ static void nvmtl_gl_uniform_inherit(id function, id source);
+ void nvmtl_gl_caps_enable(void);
+@@ -1068,8 +1072,8 @@
+     NSString *marketing = (cut.location != NSNotFound) ? [full substringToIndex:cut.location] : full;
+     return [NSString stringWithFormat:@"%@ (NVMTL over %@)", marketing, full];
+ }
+-- (id<MTLCommandQueue>)newCommandQueue { return [self newCommandQueueWithMaxCommandBufferCount:64]; }
+-- (id<MTLCommandQueue>)newCommandQueueWithMaxCommandBufferCount:(NSUInteger)n {
++- (id<MTLCommandQueue>)newCommandQueue { NVMTL_LAZY_DEVICE(); return [self newCommandQueueWithMaxCommandBufferCount:64]; }
++- (id<MTLCommandQueue>)newCommandQueueWithMaxCommandBufferCount:(NSUInteger)n { NVMTL_LAZY_DEVICE();
+     if (nvmtl_vk_init()) { nvlog("newCommandQueue: Vulkan/NVK is down — no queue"); return nil; }
+     NVMTLCommandQueue *q = [NVMTLCommandQueue new];
+     q->_capacityCount = n ? n : 64;
+@@ -1107,7 +1111,7 @@
+     }
+     return nvmtl_swc_wants(on, 1, len, lo, hi);
+ }
+-- (id<MTLBuffer>)newBufferWithLength:(NSUInteger)len options:(MTLResourceOptions)opt {
++- (id<MTLBuffer>)newBufferWithLength:(NSUInteger)len options:(MTLResourceOptions)opt { NVMTL_LAZY_DEVICE();
+     if (nvmtl_vk_init()) return nil;
+     if (nvmtl_alloc_blocked()) return nil;
+     NVMTLBuffer *b = [NVMTLBuffer new];
+@@ -1145,7 +1149,7 @@
+     if (!gZeroSkip) nvmtl_zero_new_buffer(b, len);
+     nvlog("newBufferWithLength:%lu storage %d -> %p%s", (unsigned long)len, (int)b->_storage, (__bridge void *)b, b->_b.map ? "" : (b->_swc ? " VRAM working copy" : " VRAM")); return b; }
+ 
+-- (id<MTLBuffer>)newBufferWithBytes:(const void *)bytes length:(NSUInteger)len options:(MTLResourceOptions)opt {
++- (id<MTLBuffer>)newBufferWithBytes:(const void *)bytes length:(NSUInteger)len options:(MTLResourceOptions)opt { NVMTL_LAZY_DEVICE();
+     int priv = (((opt >> MTLResourceStorageModeShift) & 0xF) == MTLStorageModePrivate);
+     MTLResourceOptions o2 = priv ? ((opt & ~(MTLResourceOptions)(0xF << MTLResourceStorageModeShift)) | MTLResourceStorageModeShared) : opt;
+     gZeroSkip = bytes != NULL;
+@@ -1421,7 +1425,7 @@
+     nvlog("newTextureWithDescriptor: %lux%lu 4:2:2 format %lu as full-width RGBA8 -> %p", (unsigned long)d.width, (unsigned long)d.height, (unsigned long)d.pixelFormat, (__bridge void *)t);
+     return t;
+ }
+-- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d {
++- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d { NVMTL_LAZY_DEVICE();
+     if (nvmtl_vk_init()) return nil;
+     if (d.textureType == MTLTextureTypeTextureBuffer) {
+         extern int nvmtl_pixfmt_public(MTLPixelFormat f, uint32_t *vk, uint32_t *bpp, int *a8);
+@@ -1692,7 +1696,7 @@
+ }
+ 
+ static char nvmtl_surface_cache_key;
+-- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surf plane:(NSUInteger)plane {
++- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surf plane:(NSUInteger)plane { NVMTL_LAZY_DEVICE();
+     @synchronized(self) {
+         NSMapTable *cache = objc_getAssociatedObject(self, &nvmtl_surface_cache_key);
+         if (!cache) { cache = [NSMapTable strongToWeakObjectsMapTable];
+@@ -1700,7 +1704,7 @@
+         return [self nvmtlNewSurfaceTexture:d surface:surf plane:plane cache:cache];
+     }
+ }
+-- (id<MTLTexture>)nvmtlNewSurfaceTexture:(MTLTextureDescriptor *)d surface:(IOSurfaceRef)surf plane:(NSUInteger)plane cache:(NSMapTable *)cache {
++- (id<MTLTexture>)nvmtlNewSurfaceTexture:(MTLTextureDescriptor *)d surface:(IOSurfaceRef)surf plane:(NSUInteger)plane cache:(NSMapTable *)cache { NVMTL_LAZY_DEVICE();
+     if (nvmtl_vk_init()) return nil;
+     size_t w = d.width, h = d.height;
+     if (!w || !h || w > UINT32_MAX || h > UINT32_MAX) return nil;
+@@ -1747,7 +1751,7 @@
+           (void *)surf, (unsigned long)plane, (__bridge void *)t, w, h, (unsigned long)d.pixelFormat);
+     return t; }
+ 
+-- (id<MTLLibrary>)nvmtlNewLibraryWithSPIRV:(NSDictionary<NSString *, NSData *> *)fns {
++- (id<MTLLibrary>)nvmtlNewLibraryWithSPIRV:(NSDictionary<NSString *, NSData *> *)fns { NVMTL_LAZY_DEVICE();
+     NVMTLLibrary *lib = [NVMTLLibrary new]; lib->_fns = fns;
+     nvlog("library from SPIR-V: %lu functions", (unsigned long)fns.count); return lib; }
+ 
+@@ -1758,11 +1762,11 @@
+     return nil;
+ }
+ 
+-- (id<MTLLibrary>)nvmtlAppleTwinOf:(NVMTLLibrary *)lib {
++- (id<MTLLibrary>)nvmtlAppleTwinOf:(NVMTLLibrary *)lib { NVMTL_LAZY_DEVICE();
+     if (![lib isKindOfClass:[NVMTLLibrary class]]) return nil;
+     @synchronized (lib) { return [self nvmtlAppleTwinOfLocked:lib]; }
+ }
+-- (id<MTLLibrary>)nvmtlAppleTwinOfLocked:(NVMTLLibrary *)lib {
++- (id<MTLLibrary>)nvmtlAppleTwinOfLocked:(NVMTLLibrary *)lib { NVMTL_LAZY_DEVICE();
+     if (lib->_twinTried) return lib->_appleTwin;
+     lib->_twinTried = YES;
+     static NSMapTable *twinByKey, *twinByFile; static dispatch_once_t twinOnce;
+@@ -1851,7 +1855,7 @@
+     BOOL okc = [c isKindOfClass:[NSData class]] && [c writeToFile:[base stringByAppendingString:@".mtlb"] atomically:YES];
+     nvlog("stitch dump %d (%s): %s, container %s", n, what, ok ? base.UTF8String : "text FAILED to write", okc ? "written" : "NOT written");
+ }
+-- (id<MTLLibrary>)newLibraryWithStitchedDescriptor:(id)desc error:(NSError **)err {
++- (id<MTLLibrary>)newLibraryWithStitchedDescriptor:(id)desc error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     if (err) *err = nil;
+     NSArray *graphs = [desc respondsToSelector:@selector(functionGraphs)]
+                     ? [desc performSelector:@selector(functionGraphs)] : nil;
+@@ -1916,7 +1920,7 @@
+     return mine;
+ }
+ 
+-- (NSArray *)nvmtlAppleFunctionsFor:(NSArray *)fns what:(const char *)what swapped:(NSUInteger *)swappedOut error:(NSError **)err {
++- (NSArray *)nvmtlAppleFunctionsFor:(NSArray *)fns what:(const char *)what swapped:(NSUInteger *)swappedOut error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     if (err) *err = nil;
+     if (swappedOut) *swappedOut = 0;
+     NSMutableArray *subbed = [NSMutableArray arrayWithCapacity:fns.count];
+@@ -1958,7 +1962,7 @@
+     return subbed;
+ }
+ 
+-- (id<MTLLibrary>)newLibraryWithDAG:(NSString *)dag functions:(NSArray *)fns error:(NSError **)err {
++- (id<MTLLibrary>)newLibraryWithDAG:(NSString *)dag functions:(NSArray *)fns error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     if (err) *err = nil;
+     Class base = class_getSuperclass(object_getClass(self));
+     if (!base || !class_respondsToSelector(base, @selector(newLibraryWithDAG:functions:error:))) {
+@@ -1983,21 +1987,21 @@
+     return mine;
+ }
+ 
+-- (void)newLibraryWithStitchedDescriptor:(id)desc completionHandler:(void (^)(id<MTLLibrary>, NSError *))handler {
++- (void)newLibraryWithStitchedDescriptor:(id)desc completionHandler:(void (^)(id<MTLLibrary>, NSError *))handler { NVMTL_LAZY_DEVICE();
+     NSError *e = nil;
+     id<MTLLibrary> lib = [self newLibraryWithStitchedDescriptor:desc error:&e];
+     if (handler) handler(lib, lib ? nil : e);
+ }
+-- (id<MTLLibrary>)newLibraryWithStitchedDescriptorSPI:(id)desc error:(NSError **)err {
++- (id<MTLLibrary>)newLibraryWithStitchedDescriptorSPI:(id)desc error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     nvlog("newLibraryWithStitchedDescriptorSPI: routed through the public stitcher bridge");
+     return [self newLibraryWithStitchedDescriptor:desc error:err];
+ }
+-- (id<MTLLibrary>)newLibraryWithStitchedDescriptor:(id)desc destinationBinaryArchive:(id)archive error:(NSError **)err {
++- (id<MTLLibrary>)newLibraryWithStitchedDescriptor:(id)desc destinationBinaryArchive:(id)archive error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     nvlog("newLibraryWithStitchedDescriptor:destinationBinaryArchive: archive %p NOT written (no binary archive support)", archive);
+     return [self newLibraryWithStitchedDescriptor:desc error:err];
+ }
+ 
+-- (id<MTLLibrary>)newLibraryWithData:(dispatch_data_t)data error:(NSError **)err {
++- (id<MTLLibrary>)newLibraryWithData:(dispatch_data_t)data error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     if (err) *err = nil;
+     NSData *bytes = [NSData dataWithData:(NSData *)data];
+     NSDictionary *stages = nil, *airs = nil;
+@@ -2009,7 +2013,7 @@
+                               (NSDictionary<NSString *, NSString *> *)stages);
+     nvmtl_pretranslate_library(lib);
+     return lib; }
+-- (id<MTLLibrary>)nvmtlBridgeAppleLibrary:(id)apple what:(const char *)what error:(NSError **)err {
++- (id<MTLLibrary>)nvmtlBridgeAppleLibrary:(id)apple what:(const char *)what error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     if (!apple) return nil;
+     SEL s = sel_registerName("libraryDataContents");
+     if (![apple respondsToSelector:s]) return nvmtl_fail(err, [NSString stringWithFormat:@"%s: Apple's library has no libraryDataContents", what]);
+@@ -2020,7 +2024,7 @@
+     nvlog("%s: Apple's %s (%lu B container) -> %s", what, object_getClassName(apple), (unsigned long)mtlb.length, mine ? "ours" : "FAILED to translate");
+     return mine;
+ }
+-- (id)nvmtlLinkCI:(SEL)s functions:(id)fns info:(const void *)info error:(NSError **)err {
++- (id)nvmtlLinkCI:(SEL)s functions:(id)fns info:(const void *)info error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     struct objc_super sup = { self, class_getSuperclass(object_getClass(self)) };
+     id apple = ((id (*)(struct objc_super *, SEL, id, const void *, NSError **))objc_msgSendSuper)(&sup, s, fns, info, err);
+     if (!apple) {
+@@ -2030,20 +2034,20 @@
+     if ([apple isKindOfClass:[NVMTLLibrary class]]) return apple;
+     return [self nvmtlBridgeAppleLibrary:apple what:sel_getName(s) error:err];
+ }
+-- (id)newLibraryWithImageFilterFunctionsSPI:(id)fns imageFilterFunctionInfo:(const void *)info error:(NSError **)err {
++- (id)newLibraryWithImageFilterFunctionsSPI:(id)fns imageFilterFunctionInfo:(const void *)info error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     return [self nvmtlLinkCI:_cmd functions:fns info:info error:err];
+ }
+-- (id)newLibraryWithCIFilters:(id)fns imageFilterFunctionInfo:(const void *)info error:(NSError **)err {
++- (id)newLibraryWithCIFilters:(id)fns imageFilterFunctionInfo:(const void *)info error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     return [self nvmtlLinkCI:_cmd functions:fns info:info error:err];
+ }
+-- (id<MTLLibrary>)newLibraryWithSource:(NSString *)src options:(MTLCompileOptions *)opt error:(NSError **)err {
++- (id<MTLLibrary>)newLibraryWithSource:(NSString *)src options:(MTLCompileOptions *)opt error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     struct objc_super sup = { self, class_getSuperclass(object_getClass(self)) };
+     id apple = ((id (*)(struct objc_super *, SEL, id, id, NSError **))objc_msgSendSuper)(&sup, @selector(newLibraryWithSource:options:error:), src, opt, err);
+     id<MTLLibrary> mine = [self nvmtlBridgeAppleLibrary:apple what:"newLibraryWithSource" error:err];
+     nvmtl_note_compile_dylibs(mine, NVMTL_SINCE(11.0, NSArray *, opt.libraries, nil));
+     return mine;
+ }
+-- (void)newLibraryWithSource:(NSString *)src options:(MTLCompileOptions *)opt completionHandler:(MTLNewLibraryCompletionHandler)h {
++- (void)newLibraryWithSource:(NSString *)src options:(MTLCompileOptions *)opt completionHandler:(MTLNewLibraryCompletionHandler)h { NVMTL_LAZY_DEVICE();
+     NSError *e = nil; id<MTLLibrary> lib = [self newLibraryWithSource:src options:opt error:&e];
+     if (h) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ h(lib, e); });
+ }
+@@ -2058,17 +2062,17 @@
+     });
+     return arch;
+ }
+-- (id<MTLLibrary>)newDefaultLibrary {
++- (id<MTLLibrary>)newDefaultLibrary { NVMTL_LAZY_DEVICE();
+     NSURL *u = [[NSBundle mainBundle] URLForResource:@"default" withExtension:@"metallib"];
+     if (!u) { nvlog("newDefaultLibrary: the main bundle has no default.metallib"); return nil; }
+     return [self newLibraryWithURL:u error:NULL];
+ }
+-- (id<MTLLibrary>)newDefaultLibraryWithBundle:(NSBundle *)b error:(NSError **)err {
++- (id<MTLLibrary>)newDefaultLibraryWithBundle:(NSBundle *)b error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     NSURL *u = [b URLForResource:@"default" withExtension:@"metallib"];
+     if (!u) return nvmtl_fail(err, [NSString stringWithFormat:@"newDefaultLibraryWithBundle: %@ has no default.metallib", b.bundlePath]);
+     return [self newLibraryWithURL:u error:err];
+ }
+-- (id<MTLLibrary>)newLibraryWithURL:(NSURL *)url error:(NSError **)err {
++- (id<MTLLibrary>)newLibraryWithURL:(NSURL *)url error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     if (err) *err = nil;
+     NSString *fp = url.isFileURL ? url.absoluteURL.path : nil; struct stat s0; int st0 = fp ? stat(fp.fileSystemRepresentation, &s0) : -1;
+     NSData *d = [NSData dataWithContentsOfURL:url];
+@@ -2090,7 +2094,7 @@
+     nvmtl_pretranslate_library(lib);
+     return lib; }
+ 
+-- (id<MTLLibrary>)nvmtlLibraryFromPath:(NSString *)path error:(NSError **)err {
++- (id<MTLLibrary>)nvmtlLibraryFromPath:(NSString *)path error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     if (err) *err = nil;
+     if (!path) return nvmtl_fail(err, @"newLibraryWithFile: nil path");
+     struct stat s0; const int st0 = stat(path.fileSystemRepresentation, &s0);
+@@ -2108,7 +2112,7 @@
+     nvmtl_pretranslate_library(lib);
+     return lib; }
+ 
+-- (id<MTLLibrary>)newLibraryWithFile:(NSString *)path error:(NSError **)err {
++- (id<MTLLibrary>)newLibraryWithFile:(NSString *)path error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     return [self nvmtlLibraryFromPath:path error:err]; }
+ 
+ enum { NVMTL_MTLBlendFactorUnspecialized = 19, NVMTL_MTLBlendOperationUnspecialized = 5 };
+@@ -2228,7 +2232,7 @@
+     nvlog_every("pipeline key: %s %s spv-fnv %08x air %s%s%s pipe %p", stage, fn->_fname.UTF8String ?: "-", x, air,
+           fn->_specName.length ? " fc " : "", fn->_specName.length ? fn->_specName.UTF8String : "", pipe);
+ }
+-- (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d error:(NSError **)err {
++- (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     if (err) *err = nil;
+     // Work on a copy: some descriptor getters (vertexLinkedFunctions, ...) create their object on first read, and the
+     // caller's descriptor then no longer equals a fresh one. Apple's GL keys its built-in (blit) pipelines by the
+@@ -2403,7 +2407,7 @@
+           return ps; }
+ 
+ - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d options:(MTLPipelineOption)o
+-                                                          reflection:(MTLAutoreleasedRenderPipelineReflection *)r error:(NSError **)err {
++                                                          reflection:(MTLAutoreleasedRenderPipelineReflection *)r error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     d = nvmtl_gl_rewrite_descriptor(d, err); if (!d) { if (r) *r = nil; return nil; }
+     if (o & MTLPipelineOptionFailOnBinaryArchiveMiss) {
+         NSString *why = nvmtl_archive_refusal(NVMTL_SINCE(11.0, NSArray *, d.binaryArchives, nil), nvmtl_archive_key_render(d));
+@@ -2491,7 +2495,7 @@
+             "access to the colour attachments and a render pass split around a per-tile dispatch)", d.tileFunction.name ?: @"no tile function"];
+ }
+ - (id<MTLRenderPipelineState>)newRenderPipelineStateWithTileDescriptor:(MTLTileRenderPipelineDescriptor *)d options:(MTLPipelineOption)o
+-                                                            reflection:(MTLAutoreleasedRenderPipelineReflection *)r error:(NSError **)err {
++                                                            reflection:(MTLAutoreleasedRenderPipelineReflection *)r error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     if (r) *r = nil;
+     if (nvmtl_tile_on() && [(id)d.tileFunction isKindOfClass:[NVMTLFunction class]] && ((NVMTLFunction *)d.tileFunction)->_air.length) {
+         NVMTLFunction *tf = (NVMTLFunction *)d.tileFunction;
+@@ -2506,11 +2510,11 @@
+     return nvmtl_fail(err, why);
+ }
+ - (void)newRenderPipelineStateWithTileDescriptor:(MTLTileRenderPipelineDescriptor *)d options:(MTLPipelineOption)o
+-                                completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)h {
++                                completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)h { NVMTL_LAZY_DEVICE();
+     NSError *e = nil; (void)[self newRenderPipelineStateWithTileDescriptor:d options:o reflection:NULL error:&e];
+     if (h) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ h(nil, nil, e); });
+ }
+-- (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d completionHandler:(MTLNewRenderPipelineStateCompletionHandler)h {
++- (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d completionHandler:(MTLNewRenderPipelineStateCompletionHandler)h { NVMTL_LAZY_DEVICE();
+     MTLRenderPipelineDescriptor *snapshot = [d copy];
+     [nvmtl_pipeline_compile_queue() addOperationWithBlock:^{ @autoreleasepool {
+         NSError *e = nil; id<MTLRenderPipelineState> ps = [self newRenderPipelineStateWithDescriptor:snapshot error:&e];
+@@ -2518,7 +2522,7 @@
+     }}];
+ }
+ - (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d options:(MTLPipelineOption)o
+-                           completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)h {
++                           completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)h { NVMTL_LAZY_DEVICE();
+     MTLRenderPipelineDescriptor *snapshot = [d copy];
+     [nvmtl_pipeline_compile_queue() addOperationWithBlock:^{ @autoreleasepool {
+         NSError *e = nil; MTLRenderPipelineReflection *reflection = nil;
+@@ -2527,19 +2531,19 @@
+     }}];
+ }
+ - (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)fn options:(MTLPipelineOption)o
+-                                                        reflection:(MTLAutoreleasedComputePipelineReflection *)r error:(NSError **)err {
++                                                        reflection:(MTLAutoreleasedComputePipelineReflection *)r error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     id<MTLComputePipelineState> ps = [self newComputePipelineStateWithFunction:fn error:err];
+     if (r) *r = ps ? (MTLComputePipelineReflection *)nvmtl_compute_reflection(fn) : nil;
+     return ps;
+ }
+-- (void)newComputePipelineStateWithFunction:(id<MTLFunction>)fn completionHandler:(MTLNewComputePipelineStateCompletionHandler)h {
++- (void)newComputePipelineStateWithFunction:(id<MTLFunction>)fn completionHandler:(MTLNewComputePipelineStateCompletionHandler)h { NVMTL_LAZY_DEVICE();
+     [nvmtl_pipeline_compile_queue() addOperationWithBlock:^{ @autoreleasepool {
+         NSError *e = nil; id<MTLComputePipelineState> ps = [self newComputePipelineStateWithFunction:fn error:&e];
+         if (h) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ h(ps, e); });
+     }}];
+ }
+ - (void)newComputePipelineStateWithFunction:(id<MTLFunction>)fn options:(MTLPipelineOption)o
+-                          completionHandler:(MTLNewComputePipelineStateWithReflectionCompletionHandler)h {
++                          completionHandler:(MTLNewComputePipelineStateWithReflectionCompletionHandler)h { NVMTL_LAZY_DEVICE();
+     [nvmtl_pipeline_compile_queue() addOperationWithBlock:^{ @autoreleasepool {
+         NSError *e = nil; MTLComputePipelineReflection *reflection = nil;
+         id<MTLComputePipelineState> ps = [self newComputePipelineStateWithFunction:fn options:o reflection:&reflection error:&e];
+@@ -2571,7 +2575,7 @@
+           (int)d.threadGroupSizeIsMultipleOfThreadExecutionWidth);
+ }
+ - (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d options:(MTLPipelineOption)o
+-                                                          reflection:(MTLAutoreleasedComputePipelineReflection *)r error:(NSError **)err {
++                                                          reflection:(MTLAutoreleasedComputePipelineReflection *)r error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     nvmtl_log_compute_descriptor(d);
+     if (o & MTLPipelineOptionFailOnBinaryArchiveMiss) {
+         NSString *why = nvmtl_archive_refusal(NVMTL_SINCE(11.0, NSArray *, d.binaryArchives, nil), nvmtl_archive_key_compute(d.computeFunction));
+@@ -2597,7 +2601,7 @@
+     return ps;
+ }
+ - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d options:(MTLPipelineOption)o
+-                            completionHandler:(MTLNewComputePipelineStateWithReflectionCompletionHandler)h {
++                            completionHandler:(MTLNewComputePipelineStateWithReflectionCompletionHandler)h { NVMTL_LAZY_DEVICE();
+     MTLComputePipelineDescriptor *snapshot = [d copy];
+     [nvmtl_pipeline_compile_queue() addOperationWithBlock:^{ @autoreleasepool {
+         NSError *e = nil; MTLComputePipelineReflection *reflection = nil;
+@@ -2605,12 +2609,12 @@
+         if (h) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ h(ps, reflection, e); });
+     }}];
+ }
+-- (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d error:(NSError **)err {
++- (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     nvlog("cpdesc: withDescriptor:error: -> options route");
+     return [self newComputePipelineStateWithDescriptor:d options:MTLPipelineOptionNone reflection:nil error:err];
+ }
+ - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d
+-                            completionHandler:(MTLNewComputePipelineStateCompletionHandler)h {
++                            completionHandler:(MTLNewComputePipelineStateCompletionHandler)h { NVMTL_LAZY_DEVICE();
+     MTLComputePipelineDescriptor *snapshot = [d copy];
+     [nvmtl_pipeline_compile_queue() addOperationWithBlock:^{ @autoreleasepool {
+         NSError *e = nil; id<MTLComputePipelineState> ps = [self newComputePipelineStateWithDescriptor:snapshot options:MTLPipelineOptionNone reflection:nil error:&e];
+@@ -2621,9 +2625,9 @@
+ - (BOOL)supportsFunctionPointersFromRender { return YES; }
+ - (BOOL)supportsDynamicLibraries { return YES; }
+ - (BOOL)supportsRenderDynamicLibraries { return YES; }
+-- (id<MTLDynamicLibrary>)newDynamicLibrary:(id<MTLLibrary>)lib error:(NSError **)err { return nvmtl_new_dylib(lib, err); }
+-- (id<MTLDynamicLibrary>)newDynamicLibraryWithURL:(NSURL *)url error:(NSError **)err { return nvmtl_new_dylib_url(url, err); }
+-- (id<MTLBinaryArchive>)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor *)d error:(NSError **)err { return nvmtl_new_binary_archive(d, err); }
++- (id<MTLDynamicLibrary>)newDynamicLibrary:(id<MTLLibrary>)lib error:(NSError **)err { NVMTL_LAZY_DEVICE(); return nvmtl_new_dylib(lib, err); }
++- (id<MTLDynamicLibrary>)newDynamicLibraryWithURL:(NSURL *)url error:(NSError **)err { NVMTL_LAZY_DEVICE(); return nvmtl_new_dylib_url(url, err); }
++- (id<MTLBinaryArchive>)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor *)d error:(NSError **)err { NVMTL_LAZY_DEVICE(); return nvmtl_new_binary_archive(d, err); }
+ - (BOOL)supportsShaderBarycentricCoordinates {
+     struct nvmtl_caps c = { nvmtl_vk_barycentrics_available(), nvmtl_vk_rt_available() };
+     return nvmtl_claim_barycentrics(&c) ? YES : NO;
+@@ -2669,19 +2673,19 @@
+     nvlog("copyIOSurfaceSharedTextureProperties: fmt %lu %lux%lu -> %zu B/row, %zu B (apps1)", (unsigned long)f, (unsigned long)d.width, (unsigned long)d.height, row, alloc);
+     return p;
+ }
+-- (id<MTLTexture>)newSharedTextureWithHandle:(MTLSharedTextureHandle *)h {
++- (id<MTLTexture>)newSharedTextureWithHandle:(MTLSharedTextureHandle *)h { NVMTL_LAZY_DEVICE();
+     id<MTLTexture> t = [super newSharedTextureWithHandle:h];
+     BOOL ours = [(id)t isKindOfClass:[NVMTLTexture class]];
+     if (ours) ((NVMTLTexture *)t)->_shareable = YES;
+     nvlog("newSharedTextureWithHandle: %p -> %p%s", (__bridge void *)h, (__bridge void *)t, !t ? " (nil)" : ours ? " shareable" : " NOT ours - left as it is");
+     return t;
+ }
+-- (id<MTLSharedEvent>)newSharedEventWithHandle:(MTLSharedEventHandle *)h {
++- (id<MTLSharedEvent>)newSharedEventWithHandle:(MTLSharedEventHandle *)h { NVMTL_LAZY_DEVICE();
+     nvlog("newSharedEventWithHandle: %p -> nil (cross-process shared events are not built; apps3)", (__bridge void *)h);
+     return nil;
+ }
+ 
+-- (id<MTLDepthStencilState>)newDepthStencilStateWithDescriptor:(MTLDepthStencilDescriptor *)dd {
++- (id<MTLDepthStencilState>)newDepthStencilStateWithDescriptor:(MTLDepthStencilDescriptor *)dd { NVMTL_LAZY_DEVICE();
+     NVMTLDepthStencilState *s = [NVMTLDepthStencilState new];
+     s->_label = [dd.label copy];
+     s->_write = dd.isDepthWriteEnabled ? 1 : 0;
+@@ -2699,7 +2703,7 @@
+           s->_sb[0], s->_sb[1], s->_sb[2], s->_sb[3], s->_sb[4], s->_sb[5]);
+     return s; }
+ 
+-- (id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)sd {
++- (id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)sd { NVMTL_LAZY_DEVICE();
+     if (nvmtl_vk_init()) return nil;
+     NVMTLSamplerState *s = [NVMTLSamplerState new];
+     s->_label = [sd.label copy];
+@@ -2737,7 +2741,7 @@
+           linear ? "linear" : "nearest", repeat ? "repeat" : "clamp");
+     return s; }
+ 
+-- (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)fn error:(NSError **)err {
++- (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)fn error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     if (err) *err = nil;
+     if (nvmtl_vk_init()) return nvmtl_fail(err, @"newComputePipelineState: Vulkan is not up in this process");
+     if (fn && ![(id)fn isKindOfClass:[NVMTLFunction class]])
+@@ -2814,7 +2818,7 @@
+ 
+ - (BOOL)supportsRaytracing { const BOOL y = nvmtl_vk_rt_available() != 0; static int said; if (!said++) nvlog("QUERY supportsRaytracing -> %s", y ? "YES" : "NO"); return y; }
+ - (BOOL)supportsRaytracingFromRender { const BOOL y = nvmtl_vk_rt_available() != 0; static int said; if (!said++) nvlog("QUERY supportsRaytracingFromRender -> %s", y ? "YES" : "NO"); return y; }
+-- (MTLAccelerationStructureSizes)accelerationStructureSizesWithDescriptor:(MTLAccelerationStructureDescriptor *)desc {
++- (MTLAccelerationStructureSizes)accelerationStructureSizesWithDescriptor:(MTLAccelerationStructureDescriptor *)desc { NVMTL_LAZY_DEVICE();
+     MTLAccelerationStructureSizes s = { 0, 0, 0 };
+     // One per thread: these are filled from the descriptor and read by the build, and the game
+     // encodes from nine threads at once. Shared, two builds in flight overwrite each other's
+@@ -2828,7 +2832,7 @@
+     nvlog("accelerationStructureSizesWithDescriptor: %s -> %zu bytes, scratch %zu", instance ? "instances" : "primitives", as, sc);
+     return s;
+ }
+-- (id<MTLAccelerationStructure>)newAccelerationStructureWithSize:(NSUInteger)size {
++- (id<MTLAccelerationStructure>)newAccelerationStructureWithSize:(NSUInteger)size { NVMTL_LAZY_DEVICE();
+     if (nvmtl_vk_init() || !nvmtl_vk_rt_available()) { nvlog("newAccelerationStructureWithSize: no ray tracing on this NVK"); return nil; }
+     NVMTLAccelerationStructure *a = [NVMTLAccelerationStructure new];
+     a->_storage = MTLStorageModePrivate;
+@@ -2851,11 +2855,11 @@
+     nvmtl_alloc_ok();
+     nvlog("newAccelerationStructureWithSize:%lu -> %p", (unsigned long)size, (__bridge void *)a); return a;
+ }
+-- (id<MTLAccelerationStructure>)newAccelerationStructureWithDescriptor:(MTLAccelerationStructureDescriptor *)desc {
++- (id<MTLAccelerationStructure>)newAccelerationStructureWithDescriptor:(MTLAccelerationStructureDescriptor *)desc { NVMTL_LAZY_DEVICE();
+     MTLAccelerationStructureSizes s = [self accelerationStructureSizesWithDescriptor:desc];
+     return s.accelerationStructureSize ? [self newAccelerationStructureWithSize:s.accelerationStructureSize] : nil;
+ }
+-- (MTLSizeAndAlign)heapAccelerationStructureSizeAndAlignWithSize:(NSUInteger)size {
++- (MTLSizeAndAlign)heapAccelerationStructureSizeAndAlignWithSize:(NSUInteger)size { NVMTL_LAZY_DEVICE();
+     size_t want = size < 256 ? 256 : size, sz = want, al = 256;
+     if (nvmtl_vk_buffer_size_align(want, &sz, &al)) { sz = want; al = 256; }
+     if (sz < want) sz = want;
+@@ -2869,14 +2873,14 @@
+ }
+ - (BOOL)supportsBCTextureCompression { return YES; }
+ - (BOOL)supportsRasterizationRateMapWithLayerCount:(NSUInteger)count { return NO; }
+-- (id<MTLRasterizationRateMap>)newRasterizationRateMapWithDescriptor:(MTLRasterizationRateMapDescriptor *)descriptor { return nil; }
++- (id<MTLRasterizationRateMap>)newRasterizationRateMapWithDescriptor:(MTLRasterizationRateMapDescriptor *)descriptor { NVMTL_LAZY_DEVICE(); return nil; }
+ - (BOOL)supportsInt64 { return YES; }
+ - (BOOL)isQuadDataSharingSupported { return YES; }
+ - (BOOL)supportsCounterSampling:(MTLCounterSamplingPoint)p {
+     return p == MTLCounterSamplingPointAtDrawBoundary || p == MTLCounterSamplingPointAtDispatchBoundary || p == MTLCounterSamplingPointAtBlitBoundary;
+ }
+ - (NSArray *)counterSets { return @[nvmtl_timestamp_counter_set()]; }
+-- (id<MTLCounterSampleBuffer>)newCounterSampleBufferWithDescriptor:(MTLCounterSampleBufferDescriptor *)desc error:(NSError **)err {
++- (id<MTLCounterSampleBuffer>)newCounterSampleBufferWithDescriptor:(MTLCounterSampleBufferDescriptor *)desc error:(NSError **)err { NVMTL_LAZY_DEVICE();
+   // Counter sample buffers arrive with macOS 10.15. An app built with a newer SDK can still find this method on an older
+   // system and call it with the nil descriptor that system gives it; it gets nil there.
+   if (@available(macOS 10.15, *)) {
+@@ -2901,7 +2905,7 @@
+   if (err) *err = nil;
+   return nil;
+ }
+-- (void)sampleTimestamps:(MTLTimestamp *)cpu gpuTimestamp:(MTLTimestamp *)gpu {
++- (void)sampleTimestamps:(MTLTimestamp *)cpu gpuTimestamp:(MTLTimestamp *)gpu { NVMTL_LAZY_DEVICE();
+     uint64_t c = 0, g = 0;
+     if (nvmtl_vk_gpu_timestamp(&c, &g)) {
+         static int said; if (!said++) nvlog("sampleTimestamps: the GPU clock could not be read - gpu answers 0 (said once)");
+@@ -2909,13 +2913,13 @@
+     if (cpu) *cpu = c;
+     if (gpu) *gpu = g;
+ }
+-- (id<MTLResidencySet>)newResidencySetWithDescriptor:(MTLResidencySetDescriptor *)d error:(NSError **)err {
++- (id<MTLResidencySet>)newResidencySetWithDescriptor:(MTLResidencySetDescriptor *)d error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     if (err) *err = nil;
+     NVMTLResidencySet *r = [NVMTLResidencySet new]; r->_dev = self; r->_label = d.label; r->_allocs = [NSMutableArray new];
+     nvlog("newResidencySetWithDescriptor: -> %p (residency is implicit here)", (__bridge void *)r); return r;
+ }
+-- (id<MTLEvent>)newEvent { NVMTLEvent *e = [NVMTLEvent new]; e->_dev = self; return e; }
+-- (id<MTLSharedEvent>)newSharedEvent { NVMTLSharedEvent *e = [NVMTLSharedEvent new]; e->_dev = self; return e; }
++- (id<MTLEvent>)newEvent { NVMTL_LAZY_DEVICE(); NVMTLEvent *e = [NVMTLEvent new]; e->_dev = self; return e; }
++- (id<MTLSharedEvent>)newSharedEvent { NVMTL_LAZY_DEVICE(); NVMTLSharedEvent *e = [NVMTLSharedEvent new]; e->_dev = self; return e; }
+ - (MTLArgumentBuffersTier)argumentBuffersSupport { return MTLArgumentBuffersTier2; }
+ // Whether this process is a game, by what macOS's own Game Mode daemon reads from the app's Info.plist: the games category, or
+ // LSSupportsGameMode. Used only by the opt-in Game Mode GPU priority (nvmtl_game_priority.h).
+@@ -2986,7 +2990,7 @@
+     return NO;
+ }
+ - (BOOL)supportsFeatureSet:(MTLFeatureSet)fs API_DEPRECATED("Use supportsFamily instead", macos(10.11, 13.0), ios(8.0, 16.0), tvos(9.0, 16.0)) { return fs >= 10000 && fs <= 10005; }
+-- (id<MTLHeap>)newHeapWithDescriptor:(MTLHeapDescriptor *)hd {
++- (id<MTLHeap>)newHeapWithDescriptor:(MTLHeapDescriptor *)hd { NVMTL_LAZY_DEVICE();
+     if (!hd || !hd.size) { nvlog("newHeapWithDescriptor: no size"); return nil; }
+     const MTLHeapType hdType = NVMTL_SINCE(10.15, MTLHeapType, hd.type, MTLHeapTypeAutomatic);   // heaps before macOS 10.15 are all automatic
+     const MTLHazardTrackingMode hdHazard = NVMTL_SINCE(10.15, MTLHazardTrackingMode, hd.hazardTrackingMode, MTLHazardTrackingModeDefault);
+@@ -3015,12 +3019,12 @@
+     nvlog("newHeapWithDescriptor: %lu bytes -> %p", (unsigned long)hd.size, (__bridge void *)h);
+     return h;
+ }
+-- (MTLSizeAndAlign)heapBufferSizeAndAlignWithLength:(NSUInteger)len options:(MTLResourceOptions)opt {
++- (MTLSizeAndAlign)heapBufferSizeAndAlignWithLength:(NSUInteger)len options:(MTLResourceOptions)opt { NVMTL_LAZY_DEVICE();
+     size_t sz = len, al = 256;
+     if (nvmtl_vk_buffer_size_align(len, &sz, &al)) { sz = len; al = 256; }
+     MTLSizeAndAlign r = { sz, al }; return r;
+ }
+-- (MTLSizeAndAlign)heapTextureSizeAndAlignWithDescriptor:(MTLTextureDescriptor *)d {
++- (MTLSizeAndAlign)heapTextureSizeAndAlignWithDescriptor:(MTLTextureDescriptor *)d { NVMTL_LAZY_DEVICE();
+     uint32_t dvk = 0, dasp = 0, vkf = 0, bpp = 0; int a8 = 0; size_t sz = 0, al = 256;
+     int depth = d && nvmtl_depthfmt(d.pixelFormat, &dvk, &dasp) == 0;
+     if (!d || (!depth && nvmtl_pixfmt(d.pixelFormat, &vkf, &bpp, &a8))) { MTLSizeAndAlign r = { 0, 256 }; return r; }
+@@ -3031,7 +3035,7 @@
+     MTLSizeAndAlign r = { sz, al }; return r;
+ }
+ - (id<MTLIndirectCommandBuffer>)newIndirectCommandBufferWithDescriptor:(MTLIndirectCommandBufferDescriptor *)d
+-                                                       maxCommandCount:(NSUInteger)n options:(MTLResourceOptions)o {
++                                                       maxCommandCount:(NSUInteger)n options:(MTLResourceOptions)o { NVMTL_LAZY_DEVICE();
+     if (!n) { nvlog("newIndirectCommandBufferWithDescriptor: maxCommandCount 0"); return nil; }
+     NVMTLIndirectCommandBuffer *icb = [NVMTLIndirectCommandBuffer new];
+     icb->_dev = self; icb->_cmds = [NSMutableArray arrayWithCapacity:n];
+@@ -3044,10 +3048,10 @@
+     nvlog("newIndirectCommandBufferWithDescriptor: %lu slots -> %p", (unsigned long)n, (__bridge void *)icb);
+     return icb;
+ }
+-- (id<MTLFence>)newFence {
++- (id<MTLFence>)newFence { NVMTL_LAZY_DEVICE();
+     NVMTLFence *f = [NVMTLFence new]; f->_dev = self; return f;
+ }
+-- (id<MTLArgumentEncoder>)newArgumentEncoderWithArguments:(NSArray<MTLArgumentDescriptor *> *)args {
++- (id<MTLArgumentEncoder>)newArgumentEncoderWithArguments:(NSArray<MTLArgumentDescriptor *> *)args { NVMTL_LAZY_DEVICE();
+     if (!args.count) { nvlog("newArgumentEncoderWithArguments: 0 argument(s) -> nil"); return nil; }
+     NSMutableArray *fields = [NSMutableArray new]; NSUInteger off = 0;
+     for (MTLArgumentDescriptor *a in args) {
+@@ -3139,7 +3143,7 @@
+     nvlog("setShouldMaximizeConcurrentCompilation:%d - recorded; the translator path is still serialised", v ? 1 : 0);
+ }
+ 
+-- (id<MTLCommandQueue>)newCommandQueueWithDescriptor:(MTLCommandQueueDescriptor *)d {
++- (id<MTLCommandQueue>)newCommandQueueWithDescriptor:(MTLCommandQueueDescriptor *)d { NVMTL_LAZY_DEVICE();
+     NSUInteger n = d ? d.maxCommandBufferCount : 0;
+     if (d && [d respondsToSelector:@selector(logState)] && [d logState]) {
+         static int said;
+@@ -3184,7 +3188,7 @@
+ 
+ // mesh shaders (formerly the B42Mesh category in NVMTLLibraryLoad.m)
+ - (NVMTLRenderPipelineState *)nvmtlMeshVariant:(NVMTLFunction *)mf object:(NVMTLFunction *)of fragment:(id)ffn desc:(MTLMeshRenderPipelineDescriptor *)md
+-    mode:(uint32_t)mode cap:(uint32_t)cap layout:(uint32_t *)lay kernel:(NVMTLComputePipelineState **)kout object:(NVMTLComputePipelineState **)oout why:(NSString **)why {
++    mode:(uint32_t)mode cap:(uint32_t)cap layout:(uint32_t *)lay kernel:(NVMTLComputePipelineState **)kout object:(NVMTLComputePipelineState **)oout why:(NSString **)why { NVMTL_LAZY_DEVICE();
+     uint8_t *oo = NULL, *ko = NULL, *vo = NULL; size_t on = 0, kn = 0, vn = 0; char e[1024] = {0};
+     if (xlate_lower_mesh2(of ? of->_air.UTF8String : NULL, of ? of->_fname.UTF8String : NULL, mf->_air.UTF8String, mf->_fname.UTF8String,
+                           mode, cap, &oo, &on, &ko, &kn, &vo, &vn, lay, e, sizeof e) != 0 || !ko || !vo || (mode == 1 && !oo)) {
+@@ -3245,7 +3249,7 @@
+     return ps;
+ }
+ - (id<MTLRenderPipelineState>)newRenderPipelineStateWithMeshDescriptor:(MTLMeshRenderPipelineDescriptor *)md options:(MTLPipelineOption)o
+-    reflection:(MTLAutoreleasedRenderPipelineReflection *)r error:(NSError **)err {
++    reflection:(MTLAutoreleasedRenderPipelineReflection *)r error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     if (err) *err = nil;
+     if (r) *r = nil;
+     id ofn = md.objectFunction, mfn = md.meshFunction, ffn = md.fragmentFunction;
+@@ -3297,7 +3301,7 @@
+     return ps;
+ }
+ - (void)newRenderPipelineStateWithMeshDescriptor:(MTLMeshRenderPipelineDescriptor *)md options:(MTLPipelineOption)o
+-    completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)h {
++    completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)h { NVMTL_LAZY_DEVICE();
+     NSError *e = nil; MTLRenderPipelineReflection *rf = nil;
+     id<MTLRenderPipelineState> ps = [self newRenderPipelineStateWithMeshDescriptor:md options:o reflection:&rf error:&e];
+     if (h) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ h(ps, rf, e); });
+diff -ru a/NVMTLDevice_contract.m b/NVMTLDevice_contract.m
+--- a/NVMTLDevice_contract.m	2026-12-06 19:55:06
++++ b/NVMTLDevice_contract.m	2026-12-06 19:56:33
+@@ -17,7 +17,7 @@
+ - (NSUInteger)minimumTextureBufferAlignmentForPixelFormat:(NSUInteger)a0 { return 256; }
+ static void nvbt(const char *tag, int *count, int max);
+ - (id)newBufferWithBytesNoCopy:(void *)a0 length:(NSUInteger)a1 options:(NSUInteger)a2 deallocator:(id)a3
+-{
++{ NVMTL_LAZY_DEVICE();
+     const MTLStorageMode sm = (MTLStorageMode)((a2 >> MTLResourceStorageModeShift) & 0xF);
+     if (!a1) { nvlog("newBufferWithBytesNoCopy: zero length -> nil (the deallocator is not called)"); return nil; }
+     if (sm == MTLStorageModePrivate || sm == MTLStorageModeMemoryless) {
+@@ -107,27 +107,27 @@
+                                           (unsigned long)a1, a0, nvmtl_vk_host_import_align()); }
+     return b;
+ }
+-- (id)newBufferWithDescriptor:(id)a0 { nvlog("newBufferWithDescriptor: -> nil (not built yet)"); return nil; }
+-- (id)newBufferWithIOSurface:(IOSurfaceRef)a0 { nvlog("newBufferWithIOSurface: -> nil (not built yet)"); return nil; }
+-- (id)newIndirectCommandBufferWithDescriptor:(id)a0 maxCount:(NSUInteger)a1 options:(NSUInteger)a2 { nvlog("newIndirectCommandBufferWithDescriptor:maxCount:options: -> nil (not built yet)"); return nil; }
+-- (id)newIndirectComputeCommandEncoderWithBuffer:(id)a0 { nvlog("newIndirectComputeCommandEncoderWithBuffer: -> nil (not built yet)"); return nil; }
+-- (id)newIndirectRenderCommandEncoderWithBuffer:(id)a0 { nvlog("newIndirectRenderCommandEncoderWithBuffer: -> nil (not built yet)"); return nil; }
+-- (id)newMotionEstimationPipelineWithDescriptor:(id)a0 { nvlog("newMotionEstimationPipelineWithDescriptor: -> nil (not built yet)"); return nil; }
+-- (id)newVisibleFunctionTableWithDescriptor:(id)a0 { nvlog("newVisibleFunctionTableWithDescriptor: -> nil (not built yet)"); return nil; }
++- (id)newBufferWithDescriptor:(id)a0 { NVMTL_LAZY_DEVICE(); nvlog("newBufferWithDescriptor: -> nil (not built yet)"); return nil; }
++- (id)newBufferWithIOSurface:(IOSurfaceRef)a0 { NVMTL_LAZY_DEVICE(); nvlog("newBufferWithIOSurface: -> nil (not built yet)"); return nil; }
++- (id)newIndirectCommandBufferWithDescriptor:(id)a0 maxCount:(NSUInteger)a1 options:(NSUInteger)a2 { NVMTL_LAZY_DEVICE(); nvlog("newIndirectCommandBufferWithDescriptor:maxCount:options: -> nil (not built yet)"); return nil; }
++- (id)newIndirectComputeCommandEncoderWithBuffer:(id)a0 { NVMTL_LAZY_DEVICE(); nvlog("newIndirectComputeCommandEncoderWithBuffer: -> nil (not built yet)"); return nil; }
++- (id)newIndirectRenderCommandEncoderWithBuffer:(id)a0 { NVMTL_LAZY_DEVICE(); nvlog("newIndirectRenderCommandEncoderWithBuffer: -> nil (not built yet)"); return nil; }
++- (id)newMotionEstimationPipelineWithDescriptor:(id)a0 { NVMTL_LAZY_DEVICE(); nvlog("newMotionEstimationPipelineWithDescriptor: -> nil (not built yet)"); return nil; }
++- (id)newVisibleFunctionTableWithDescriptor:(id)a0 { NVMTL_LAZY_DEVICE(); nvlog("newVisibleFunctionTableWithDescriptor: -> nil (not built yet)"); return nil; }
+ - (void)receive:(id)a0 { nvlog("receive: (ignored)"); }
+ - (void)reserveResourceIndicesForResourceType:(NSUInteger)a0 indices:(NSUInteger *)a1 indexCount:(NSUInteger)a2 { nvlog("reserveResourceIndicesForResourceType:indices:indexCount: (ignored)"); }
+ - (NSUInteger)resourcePatchingTypeForResourceType:(NSUInteger)a0 { return 0; }
+-- (void)setMetalAssertionsEnabled:(BOOL)a0 { nvlog("setMetalAssertionsEnabled: (ignored)"); }
+-- (NSUInteger)singleFPConfig { return 0; }
++- (void)setMetalAssertionsEnabled:(BOOL)a0 { NVMTL_LAZY_DEVICE(); nvlog("setMetalAssertionsEnabled: (ignored)"); }
++- (NSUInteger)singleFPConfig { NVMTL_LAZY_DEVICE(); return 0; }
+ // Sparse tile sizes are the device's own sparse block shapes (nvmtl_sparse_query.h); a format the device reports none for has size (0, 0, 0).
+ static MTLSize nvmtl_sparse_size(NSUInteger type, NSUInteger pixelFormat, NSUInteger samples) {
+     uint32_t vk = 0, bpp = 0, g[3] = { 0, 0, 0 }; int a8 = 0;
+     if (nvmtl_pixfmt((MTLPixelFormat)pixelFormat, &vk, &bpp, &a8) || a8 || nvmtl_vk_sparse_granularity(vk, type == MTLTextureType3D, (uint32_t)samples, g)) return MTLSizeMake(0, 0, 0);
+     return MTLSizeMake(g[0], g[1], g[2]);
+ }
+-- (MTLSize)sparseTileSizeWithTextureType:(NSUInteger)a0 pixelFormat:(NSUInteger)a1 sampleCount:(NSUInteger)a2 { return nvmtl_sparse_size(a0, a1, a2); }
+-- (MTLSize)sparseTileSizeWithTextureType:(NSUInteger)a0 pixelFormat:(NSUInteger)a1 sampleCount:(NSUInteger)a2 sparsePageSize:(NSInteger)a3 { return nvmtl_sparse_size(a0, a1, a2); }
+-- (MTLSize)tileSizeWithTextureType:(NSUInteger)a0 pixelFormat:(NSUInteger)a1 sampleCount:(NSUInteger)a2 { return nvmtl_sparse_size(a0, a1, a2); }
+-- (NSUInteger)sparseTileSizeInBytes { uint32_t g[3]; return (NSUInteger)nvmtl_sparse_tile_bytes(nvmtl_vk_sparse_granularity(VK_FORMAT_R8G8B8A8_UNORM, 0, 1, g) == 0); }
+-- (NSUInteger)sparseTileSizeInBytesForSparsePageSize:(NSInteger)pageSize { return [self sparseTileSizeInBytes]; }
++- (MTLSize)sparseTileSizeWithTextureType:(NSUInteger)a0 pixelFormat:(NSUInteger)a1 sampleCount:(NSUInteger)a2 { NVMTL_LAZY_DEVICE(); return nvmtl_sparse_size(a0, a1, a2); }
++- (MTLSize)sparseTileSizeWithTextureType:(NSUInteger)a0 pixelFormat:(NSUInteger)a1 sampleCount:(NSUInteger)a2 sparsePageSize:(NSInteger)a3 { NVMTL_LAZY_DEVICE(); return nvmtl_sparse_size(a0, a1, a2); }
++- (MTLSize)tileSizeWithTextureType:(NSUInteger)a0 pixelFormat:(NSUInteger)a1 sampleCount:(NSUInteger)a2 { NVMTL_LAZY_DEVICE(); return nvmtl_sparse_size(a0, a1, a2); }
++- (NSUInteger)sparseTileSizeInBytes { NVMTL_LAZY_DEVICE(); uint32_t g[3]; return (NSUInteger)nvmtl_sparse_tile_bytes(nvmtl_vk_sparse_granularity(VK_FORMAT_R8G8B8A8_UNORM, 0, 1, g) == 0); }
++- (NSUInteger)sparseTileSizeInBytesForSparsePageSize:(NSInteger)pageSize { NVMTL_LAZY_DEVICE(); return [self sparseTileSizeInBytes]; }
+ @end
+diff -ru a/NVMTLMetal4.m b/NVMTLMetal4.m
+--- a/NVMTLMetal4.m	2026-12-06 19:55:06
++++ b/NVMTLMetal4.m	2026-12-06 19:56:33
+@@ -811,14 +811,14 @@
+ // Signatures use plain `id` (the Metal 4 protocol types do not exist on macOS 15, which this plugin also loads on) and every
+ // body is guarded; with the knob off or on an older OS each answers nil, as a device without Metal 4 does.
+ @implementation NVMTLDevice (NVMTLMetal4)
+-- (id)newMTL4CommandQueue {
++- (id)newMTL4CommandQueue { NVMTL_LAZY_DEVICE();
+     if (@available(macOS 26.0, *)) {
+         if (!nvmtl_m4_enabled() || !nvmtl_m4_hidden_queue(self)) return nil;
+         NVMTL4Queue *q = [NVMTL4Queue new]; q->_dev = self; nvlog("Metal 4: newMTL4CommandQueue -> %p", (__bridge void *)q); return q;
+     }
+     return nil;
+ }
+-- (id)newMTL4CommandQueueWithDescriptor:(id)descriptor error:(NSError **)err {
++- (id)newMTL4CommandQueueWithDescriptor:(id)descriptor error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     if (@available(macOS 26.0, *)) {
+         MTL4CommandQueueDescriptor *d = descriptor;
+         NVMTL4Queue *q = (NVMTL4Queue *)[self newMTL4CommandQueue];
+@@ -828,11 +828,11 @@
+     }
+     return nil;
+ }
+-- (id)newCommandAllocator {
++- (id)newCommandAllocator { NVMTL_LAZY_DEVICE();
+     if (@available(macOS 26.0, *)) { if (!nvmtl_m4_enabled()) return nil; NVMTL4Allocator *a = [NVMTL4Allocator new]; a->_dev = self; return a; }
+     return nil;
+ }
+-- (id)newCommandAllocatorWithDescriptor:(id)descriptor error:(NSError **)err {
++- (id)newCommandAllocatorWithDescriptor:(id)descriptor error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     if (@available(macOS 26.0, *)) {
+         MTL4CommandAllocatorDescriptor *d = descriptor;
+         NVMTL4Allocator *a = (NVMTL4Allocator *)[self newCommandAllocator];
+@@ -841,18 +841,18 @@
+     }
+     return nil;
+ }
+-- (id)newCommandBuffer {
++- (id)newCommandBuffer { NVMTL_LAZY_DEVICE();
+     if (@available(macOS 26.0, *)) { if (!nvmtl_m4_enabled()) return nil; NVMTL4CommandBuffer *c = [NVMTL4CommandBuffer new]; c->_dev = self; return c; }
+     return nil;
+ }
+-- (id)newArgumentTableWithDescriptor:(id)descriptor error:(NSError **)err {
++- (id)newArgumentTableWithDescriptor:(id)descriptor error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     if (@available(macOS 26.0, *)) {
+         if (!nvmtl_m4_enabled()) return nil;
+         return [[NVMTL4ArgumentTable alloc] initWithDescriptor:descriptor device:self];
+     }
+     return nil;
+ }
+-- (id)newCompilerWithDescriptor:(id)descriptor error:(NSError **)err {
++- (id)newCompilerWithDescriptor:(id)descriptor error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     if (@available(macOS 26.0, *)) {
+         MTL4CompilerDescriptor *d = descriptor;
+         if (!nvmtl_m4_enabled()) return nil;
+@@ -860,11 +860,11 @@
+     }
+     return nil;
+ }
+-- (id)newArchiveWithURL:(NSURL *)url error:(NSError **)err {
++- (id)newArchiveWithURL:(NSURL *)url error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     if (err) *err = [NSError errorWithDomain:MTLLibraryErrorDomain code:MTLLibraryErrorUnsupported userInfo:@{ NSLocalizedDescriptionKey: @"Metal 4: pipeline archives are not implemented" }];
+     return nil;
+ }
+-- (id)newCounterHeapWithDescriptor:(id)descriptor error:(NSError **)err {
++- (id)newCounterHeapWithDescriptor:(id)descriptor error:(NSError **)err { NVMTL_LAZY_DEVICE();
+     if (@available(macOS 26.0, *)) {
+     MTL4CounterHeapDescriptor *d = descriptor;
+     const char *why = nvmtl_heap_refusal((int)d.type, d.count, nvmtl_vk_timestamp_frequency());
+diff -ru a/nvmtl_vk.c b/nvmtl_vk.c
+--- a/nvmtl_vk.c	2026-12-06 19:55:06
++++ b/nvmtl_vk.c	2026-12-06 19:56:19
+@@ -161,6 +161,74 @@
+ static VkPhysicalDeviceLimits g_lim;
+ static uint32_t g_sm_count;
+ static _Atomic int g_state;
++/* ---- nvrtd3 lazy device (NvidiaTuringDriver/tools/nvrtd3, 2026-11-27) -------------------------------------------------
++ * With nvrtd3=1 on the boot line (or NVMTL_LAZY_DEVICE=1 in the environment) the GPU info half of nvmtl_vk_initialize runs
++ * at Metal device creation as before, but the thread stops right before vkCreateDevice: the Vulkan device and its queue,
++ * i.e. an RM channel with its doorbell, are made only at the first real use (nvmtl_vk_init_device, called at the top of
++ * every NVMTLDevice method that is not a pure capability answer). Processes that only see the card then own no channel,
++ * so the kernel driver can switch the GPU off while they run. Without the switch nothing here changes behaviour. */
++static _Atomic int g_phys;                 /* lazy: everything before vkCreateDevice is filled in */
++static pthread_mutex_t g_lz_mu = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t g_lz_cv = PTHREAD_COND_INITIALIZER;
++static int g_lz_started, g_lz_phys, g_lz_want, g_lz_done;
++static int nvmtl_vk_initialize(void);
++int nvmtl_vk_lazy(void)
++{
++    static _Atomic int v = -1;
++    int r = v;
++    if (r >= 0) return r;
++    int on = 0;
++    const char *e = getenv("NVMTL_LAZY_DEVICE");
++    if (e) on = atoi(e) != 0;
++    else {
++        char ba[2048] = {0}; size_t n = sizeof ba - 1;
++        if (sysctlbyname("kern.bootargs", ba, &n, NULL, 0) == 0) {
++            char *save = NULL;
++            for (char *t = strtok_r(ba, " ", &save); t; t = strtok_r(NULL, " ", &save)) if (!strcmp(t, "nvrtd3=1")) on = 1;
++        } else {
++            /* Sandboxes with their own sysctl list refuse kern.bootargs (Chromium's GPU process: the Claude and Steam
++             * helpers; Firefox's GPU and media processes). They may all stat any path, and NVRM publishes /dev/nvrtd3
++             * while nvrtd3=1 is on the boot line (kexts/NVRM nv_rtd3.cpp). No node, or no stat either: eager as before. */
++            struct stat st;
++            on = stat("/dev/nvrtd3", &st) == 0;
++        }
++    }
++    v = on;
++    return on;
++}
++static void nvmtl_vk_lazy_park(void)       /* nvmtl_vk_initialize, right before the device is made */
++{
++    if (!nvmtl_vk_lazy()) return;
++    pthread_mutex_lock(&g_lz_mu);
++    g_phys = 1; g_state = 0; g_lz_phys = 1;
++    pthread_cond_broadcast(&g_lz_cv);
++    if (!g_lz_want) nvlog("vk: lazy device (nvrtd3): GPU info ready in %s, Vulkan device deferred to first use", getprogname());
++    while (!g_lz_want) pthread_cond_wait(&g_lz_cv, &g_lz_mu);
++    g_state = -1;                          /* nvmtl_vk_initialize's own in-progress/failed value until it finishes */
++    pthread_mutex_unlock(&g_lz_mu);
++    nvlog("vk: lazy device (nvrtd3): first use in %s - making the Vulkan device", getprogname());
++}
++static void *nvmtl_vk_lazy_thread(void *arg)
++{
++    (void)arg;
++    @autoreleasepool { (void)nvmtl_vk_initialize(); }
++    pthread_mutex_lock(&g_lz_mu);
++    g_lz_done = 1; g_lz_phys = 1;
++    pthread_cond_broadcast(&g_lz_cv);
++    pthread_mutex_unlock(&g_lz_mu);
++    return NULL;
++}
++static void nvmtl_vk_lazy_start_locked(void)
++{
++    if (g_lz_started) return;
++    g_lz_started = 1;
++    pthread_attr_t a; pthread_attr_init(&a);
++    pthread_attr_setstacksize(&a, 8u << 20);   /* the init keeps large feature structs on its stack, like a main thread */
++    pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
++    pthread_t t;
++    if (pthread_create(&t, &a, nvmtl_vk_lazy_thread, NULL) != 0) { g_lz_done = 1; g_lz_phys = 1; nvlog("vk: lazy device: no init thread"); }
++    pthread_attr_destroy(&a);
++}
+ /* device-loss bookkeeping (nvmtl_vk_note_loss) */
+ static _Atomic int g_lost_after_up;
+ static _Atomic uint64_t g_up_ns;
+@@ -1500,6 +1568,7 @@
+     nvlog("vk: tessellation %s, vertex-stage stores %s", g_tess ? "AVAILABLE" : "ABSENT", supported.vertexPipelineStoresAndAtomics ? "on" : "off");
+     VkDeviceCreateInfo dci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, g_dyn3 ? (const void *)&dyn3 : (const void *)&v11, 0,
+                                1, &qci, 0, NULL, next, next ? exts : NULL, &enabled };
++    nvmtl_vk_lazy_park();
+     { extern int nvmtl_process_is_game(void);   // Game Mode on a PC: raise this game process's GPU channel group (NVMTL_GAME_GPU_PRIORITY=1)
+       const int gm_service = access("/Library/NullMoth/gamemode/nullmoth-gamemode-policy.py", R_OK) == 0;
+       const char *gm_raise = nvmtl_game_switch(getenv("NVMTL_GAME_GPU_PRIORITY"), gm_service);
+@@ -1658,12 +1727,33 @@
+     nvmtl_vk_stub_recording();
+ }
+ int nvmtl_vk_init(void) {
++    if (nvmtl_vk_lazy()) {                 /* lazy: GPU info; the device comes from nvmtl_vk_init_device */
++        if (g_state == 1) return 0;
++        pthread_mutex_lock(&g_lz_mu);
++        nvmtl_vk_lazy_start_locked();
++        while (!g_lz_phys) pthread_cond_wait(&g_lz_cv, &g_lz_mu);
++        const int done = g_lz_done;
++        pthread_mutex_unlock(&g_lz_mu);
++        if (g_state == 1) return 0;
++        return (!done && g_phys) ? 0 : -1;  /* finished without a device = Vulkan is down */
++    }
+     pthread_once(&g_vk_once, nvmtl_vk_initialize_once);
+     return g_state == 1 ? 0 : -1;
+ }
+-const char *nvmtl_vk_device_name(void) { return g_state == 1 ? g_name : "(vulkan down)"; }
++int nvmtl_vk_init_device(void) {
++    if (!nvmtl_vk_lazy()) return nvmtl_vk_init();
++    if (g_state == 1) return 0;
++    pthread_mutex_lock(&g_lz_mu);
++    nvmtl_vk_lazy_start_locked();
++    g_lz_want = 1;
++    pthread_cond_broadcast(&g_lz_cv);
++    while (!g_lz_done) pthread_cond_wait(&g_lz_cv, &g_lz_mu);
++    pthread_mutex_unlock(&g_lz_mu);
++    return g_state == 1 ? 0 : -1;
++}
++const char *nvmtl_vk_device_name(void) { return (g_state == 1 || g_phys) ? g_name : "(vulkan down)"; }
+ void nvmtl_vk_limits(uint32_t *layers, uint32_t *shared_bytes, uint32_t wg[3], uint32_t *wg_inv, uint32_t *sm) {
+-    int up = g_state == 1;
++    int up = g_state == 1 || g_phys;
+     if (layers) *layers = up ? g_lim.maxImageArrayLayers : 0;
+     if (shared_bytes) *shared_bytes = up ? g_lim.maxComputeSharedMemorySize : 0;
+     if (wg) { wg[0] = up ? g_lim.maxComputeWorkGroupSize[0] : 0; wg[1] = up ? g_lim.maxComputeWorkGroupSize[1] : 0; wg[2] = up ? g_lim.maxComputeWorkGroupSize[2] : 0; }
+@@ -1672,7 +1762,7 @@
+ }
+ 
+ void nvmtl_vk_pubcaps(uint32_t *color_samples, uint32_t *depth_samples, uint64_t *max_storage_range, uint64_t *linear_align) {
+-    int up = g_state == 1;
++    int up = g_state == 1 || g_phys;
+     if (color_samples) *color_samples = up ? (uint32_t)(g_lim.framebufferColorSampleCounts & g_lim.sampledImageColorSampleCounts) : 0;
+     if (depth_samples) *depth_samples = up ? (uint32_t)(g_lim.framebufferDepthSampleCounts & g_lim.sampledImageDepthSampleCounts) : 0;
+     if (max_storage_range) *max_storage_range = up ? (uint64_t)g_lim.maxStorageBufferRange : 0;

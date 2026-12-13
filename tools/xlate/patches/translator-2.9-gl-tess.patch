@@ -1,0 +1,4353 @@
+diff --git a/translator/Cargo.lock b/translator/Cargo.lock
+index 98a2a25..5b9e72d 100644
+--- a/translator/Cargo.lock
++++ b/translator/Cargo.lock
+@@ -2,39 +2,6 @@
+ # It is not intended for manual editing.
+ version = 4
+ 
+-[[package]]
+-name = "ahash"
+-version = "0.8.12"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5a15f179cd60c4584b8a8c596927aadc462e27f2ca70c04e0071964a73ba7a75"
+-dependencies = [
+- "cfg-if",
+- "once_cell",
+- "version_check",
+- "zerocopy",
+-]
+-
+-[[package]]
+-name = "ash"
+-version = "0.38.0+1.3.281"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0bb44936d800fea8f016d7f2311c6a4f97aebd5dc86f09906139ec848cf3a46f"
+-dependencies = [
+- "libloading",
+-]
+-
+-[[package]]
+-name = "atomic-waker"
+-version = "1.1.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
+-
+-[[package]]
+-name = "base64"
+-version = "0.22.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+-
+ [[package]]
+ name = "bitflags"
+ version = "2.13.2"
+@@ -42,1589 +9,127 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
+ 
+ [[package]]
+-name = "block-buffer"
+-version = "0.10.4"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71"
+-dependencies = [
+- "generic-array",
+-]
+-
+-[[package]]
+-name = "block2"
+-version = "0.6.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "cdeb9d870516001442e364c5220d3574d2da8dc765554b4a617230d33fa58ef5"
+-dependencies = [
+- "objc2",
+-]
+-
+-[[package]]
+-name = "bumpalo"
+-version = "3.20.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
+-
+-[[package]]
+-name = "bytes"
+-version = "1.12.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
+-
+-[[package]]
+-name = "cc"
+-version = "1.4.6"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a3eb0f42d6c360dc3f8a821f6bf2fdea7f72bfd36b3076eb0e6d1e9e0752fff4"
+-dependencies = [
+- "find-msvc-tools",
+- "shlex",
+-]
+-
+-[[package]]
+-name = "cfg-if"
+-version = "1.0.4"
++name = "itoa"
++version = "1.0.18"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
++checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
+ 
+ [[package]]
+-name = "cfg_aliases"
+-version = "0.2.2"
++name = "libc"
++version = "0.2.189"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
++checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
+ 
+ [[package]]
+-name = "chacha20"
+-version = "0.10.2"
++name = "memchr"
++version = "2.8.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
+-dependencies = [
+- "cfg-if",
+- "cpufeatures 0.3.1",
+- "rand_core",
+-]
++checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+ 
+ [[package]]
+-name = "cpufeatures"
+-version = "0.2.17"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280"
++name = "metal2vulkan"
++version = "0.1.0"
+ dependencies = [
+- "libc",
++ "serde",
++ "serde_json",
++ "spirv",
++ "wait-timeout",
+ ]
+ 
+ [[package]]
+-name = "cpufeatures"
+-version = "0.3.1"
++name = "proc-macro2"
++version = "1.0.107"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
++checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
+ dependencies = [
+- "libc",
++ "unicode-ident",
+ ]
+ 
+ [[package]]
+-name = "crypto-common"
+-version = "0.1.7"
++name = "quote"
++version = "1.0.47"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
++checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
+ dependencies = [
+- "generic-array",
+- "typenum",
++ "proc-macro2",
+ ]
+ 
+ [[package]]
+-name = "digest"
+-version = "0.10.7"
++name = "serde"
++version = "1.0.229"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
++checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+ dependencies = [
+- "block-buffer",
+- "crypto-common",
++ "serde_core",
++ "serde_derive",
+ ]
+ 
+ [[package]]
+-name = "dispatch2"
+-version = "0.3.1"
++name = "serde_core"
++version = "1.0.229"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
++checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+ dependencies = [
+- "bitflags",
+- "objc2",
++ "serde_derive",
+ ]
+ 
+ [[package]]
+-name = "displaydoc"
+-version = "0.2.7"
++name = "serde_derive"
++version = "1.0.229"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "c6232dd377dcc64799954cbd3a9bb882e9cdc1308ccd87b1c098f1fb2eaf82a8"
++checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn 3.0.5",
+-]
+-
+-[[package]]
+-name = "dyn-clone"
+-version = "1.0.20"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
+-
+-[[package]]
+-name = "fallible-iterator"
+-version = "0.3.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649"
+-
+-[[package]]
+-name = "fallible-streaming-iterator"
+-version = "0.1.9"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
+-
+-[[package]]
+-name = "find-msvc-tools"
+-version = "0.1.12"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "3e0f1c7c3a72c66fd80abe965175f7523475c0489a87d3ff9d6e8c87d87a9d2d"
+-
+-[[package]]
+-name = "form_urlencoded"
+-version = "1.2.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
+-dependencies = [
+- "percent-encoding",
+-]
+-
+-[[package]]
+-name = "futures-channel"
+-version = "0.3.34"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "b1f9e3d69d39e4862ffed03ed071a76f9a13ba1d9109d355b0f0aa6b15e393c4"
+-dependencies = [
+- "futures-core",
+- "futures-sink",
+-]
+-
+-[[package]]
+-name = "futures-core"
+-version = "0.3.34"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e"
+-
+-[[package]]
+-name = "futures-io"
+-version = "0.3.34"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "53c0fa8157de1303bfffdaa1cc2a673bfffb60102f76b0ef4441659124373fed"
+-
+-[[package]]
+-name = "futures-sink"
+-version = "0.3.34"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1944426bf7d03f1d14f708785e4b33efd750b36d48a157b836b3efc15ede8e1d"
+-
+-[[package]]
+-name = "futures-task"
+-version = "0.3.34"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "cd417de3d1d015fc3bfd2b1ea46dfc7bab72ef86f1cc7cc9c78e728b34a6d1fd"
+-
+-[[package]]
+-name = "futures-util"
+-version = "0.3.34"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
+-dependencies = [
+- "futures-core",
+- "futures-io",
+- "futures-sink",
+- "futures-task",
+- "memchr",
+- "pin-project-lite",
+- "slab",
+-]
+-
+-[[package]]
+-name = "generic-array"
+-version = "0.14.7"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a"
+-dependencies = [
+- "typenum",
+- "version_check",
+-]
+-
+-[[package]]
+-name = "getrandom"
+-version = "0.2.17"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
+-dependencies = [
+- "cfg-if",
+- "js-sys",
+- "libc",
+- "wasi",
+- "wasm-bindgen",
+-]
+-
+-[[package]]
+-name = "getrandom"
+-version = "0.4.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
+-dependencies = [
+- "cfg-if",
+- "js-sys",
+- "libc",
+- "r-efi",
+- "rand_core",
+- "wasm-bindgen",
+-]
+-
+-[[package]]
+-name = "hashbrown"
+-version = "0.14.5"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e5274423e17b7c9fc20b6e7e208532f9b19825d82dfd615708b70edd83df41f1"
+-dependencies = [
+- "ahash",
+-]
+-
+-[[package]]
+-name = "hashlink"
+-version = "0.9.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "6ba4ff7128dee98c7dc9794b6a411377e1404dba1c97deb8d1a55297bd25d8af"
+-dependencies = [
+- "hashbrown",
++ "syn",
+ ]
+ 
+ [[package]]
+-name = "http"
+-version = "1.5.0"
++name = "serde_json"
++version = "1.0.151"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "918d3568bebf352712bc2ef3d46a8bcf1a75b373be6539de198e9105cbbf9ce0"
++checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+ dependencies = [
+- "bytes",
+  "itoa",
++ "memchr",
++ "serde",
++ "serde_core",
++ "zmij",
+ ]
+ 
+ [[package]]
+-name = "http-body"
+-version = "1.1.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ca2a8f2913ee65f60facd6a5905613afaa448497a0230cc41ce022d93290bc2c"
+-dependencies = [
+- "bytes",
+- "http",
+-]
+-
+-[[package]]
+-name = "http-body-util"
+-version = "0.1.5"
++name = "spirv"
++version = "0.4.0+sdk-1.4.341.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "23169fe34a5fbcdd3f3862e78fb9b6fccd5f02a6dc6f732547005d45631ce71c"
++checksum = "d9571ea910ebd84c86af4b3ed27f9dbdc6ad06f17c5f96146b2b671e2976744f"
+ dependencies = [
+- "bytes",
+- "futures-core",
+- "http",
+- "http-body",
+- "pin-project-lite",
++ "bitflags",
+ ]
+ 
+ [[package]]
+-name = "httparse"
+-version = "1.10.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
+-
+-[[package]]
+-name = "hyper"
+-version = "1.11.1"
++name = "syn"
++version = "3.0.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "27b501faa50e7a26c3d3560ca625132f4078a17771f4810baf70475ae48cbe43"
++checksum = "12df2e0110f65b775f769bb17ef989067a1d931b2eb822bd4346631eeada89f9"
+ dependencies = [
+- "atomic-waker",
+- "bytes",
+- "futures-channel",
+- "futures-core",
+- "http",
+- "http-body",
+- "httparse",
+- "itoa",
+- "pin-project-lite",
+- "smallvec",
+- "tokio",
+- "want",
++ "proc-macro2",
++ "quote",
++ "unicode-ident",
+ ]
+ 
+ [[package]]
+-name = "hyper-rustls"
+-version = "0.27.9"
++name = "unicode-ident"
++version = "1.0.24"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "33ca68d021ef39cf6463ab54c1d0f5daf03377b70561305bb89a8f83aab66e0f"
+-dependencies = [
+- "http",
+- "hyper",
+- "hyper-util",
+- "rustls",
+- "tokio",
+- "tokio-rustls",
+- "tower-service",
+- "webpki-roots",
+-]
++checksum = "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75"
+ 
+ [[package]]
+-name = "hyper-util"
+-version = "0.1.20"
++name = "wait-timeout"
++version = "0.2.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "96547c2556ec9d12fb1578c4eaf448b04993e7fb79cbaad930a656880a6bdfa0"
++checksum = "09ac3b126d3914f9849036f826e054cbabdc8519970b8998ddaf3b5bd3c65f11"
+ dependencies = [
+- "base64",
+- "bytes",
+- "futures-channel",
+- "futures-util",
+- "http",
+- "http-body",
+- "hyper",
+- "ipnet",
+  "libc",
+- "percent-encoding",
+- "pin-project-lite",
+- "socket2",
+- "tokio",
+- "tower-service",
+- "tracing",
+-]
+-
+-[[package]]
+-name = "icu_collections"
+-version = "2.3.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "fa68d21081c4a05d5a901a1c62add574c77048b6a1c67be3b50ce0b60d4ca513"
+-dependencies = [
+- "displaydoc",
+- "potential_utf",
+- "utf8_iter",
+- "yoke",
+- "zerofrom",
+- "zerovec",
+-]
+-
+-[[package]]
+-name = "icu_locale_core"
+-version = "2.3.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d56e28588da92eee5c3201a6eff33fabdd49b62269c8938d4ff050ce4d900deb"
+-dependencies = [
+- "displaydoc",
+- "litemap",
+- "tinystr",
+- "writeable",
+- "zerovec",
+-]
+-
+-[[package]]
+-name = "icu_normalizer"
+-version = "2.3.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "12f9cf5f235641ed274641dd81c3f28d870e276763d0797aeeab72317b1c646f"
+-dependencies = [
+- "icu_collections",
+- "icu_normalizer_data",
+- "icu_properties",
+- "icu_provider",
+- "smallvec",
+- "zerovec",
+-]
+-
+-[[package]]
+-name = "icu_normalizer_data"
+-version = "2.3.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1563da1ed3e0b3bf3d74c9b85917ac9c56464d2f57242270c09c9e752f8021a0"
+-
+-[[package]]
+-name = "icu_properties"
+-version = "2.3.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7e7ca276ad3145661a65914e6daf131ca5120cd3dcee8f8f3214b8875184a148"
+-dependencies = [
+- "displaydoc",
+- "icu_collections",
+- "icu_locale_core",
+- "icu_properties_data",
+- "icu_provider",
+- "zerotrie",
+- "zerovec",
+-]
+-
+-[[package]]
+-name = "icu_properties_data"
+-version = "2.3.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e590f038c1464a96894fd6d10127e90a8be4509f56ff7ecef851b15cee0b7caa"
+-
+-[[package]]
+-name = "icu_provider"
+-version = "2.3.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d27bbb9d3abbefac45d55f647c9de1d44aafcd1186eb91879afef17c396c3e73"
+-dependencies = [
+- "displaydoc",
+- "icu_locale_core",
+- "writeable",
+- "yoke",
+- "zerofrom",
+- "zerotrie",
+- "zerovec",
+-]
+-
+-[[package]]
+-name = "idna"
+-version = "1.1.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "3b0875f23caa03898994f6ddc501886a45c7d3d62d04d2d90788d47be1b1e4de"
+-dependencies = [
+- "idna_adapter",
+- "smallvec",
+- "utf8_iter",
+-]
+-
+-[[package]]
+-name = "idna_adapter"
+-version = "1.2.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "cb68373c0d6620ef8105e855e7745e18b0d00d3bdb07fb532e434244cdb9a714"
+-dependencies = [
+- "icu_normalizer",
+- "icu_properties",
+-]
+-
+-[[package]]
+-name = "ipnet"
+-version = "2.12.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
+-
+-[[package]]
+-name = "itoa"
+-version = "1.0.18"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
+-
+-[[package]]
+-name = "js-sys"
+-version = "0.3.105"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ce57d20d1ea864ce2ac172ab472d409214f4fd359f0b2a2775abdf522e2af99e"
+-dependencies = [
+- "cfg-if",
+- "futures-util",
+- "wasm-bindgen",
+-]
+-
+-[[package]]
+-name = "libc"
+-version = "0.2.189"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
+-
+-[[package]]
+-name = "libloading"
+-version = "0.8.9"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
+-dependencies = [
+- "cfg-if",
+- "windows-link",
+-]
+-
+-[[package]]
+-name = "libsqlite3-sys"
+-version = "0.30.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "2e99fb7a497b1e3339bc746195567ed8d3e24945ecd636e3619d20b9de9e9149"
+-dependencies = [
+- "cc",
+- "pkg-config",
+- "vcpkg",
+-]
+-
+-[[package]]
+-name = "litemap"
+-version = "0.8.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
+-
+-[[package]]
+-name = "log"
+-version = "0.4.34"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
+-
+-[[package]]
+-name = "lru-slab"
+-version = "0.1.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
+-
+-[[package]]
+-name = "memchr"
+-version = "2.8.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+-
+-[[package]]
+-name = "metal2vulkan"
+-version = "0.1.0"
+-dependencies = [
+- "serde",
+- "serde_json",
+- "spirv",
+- "wait-timeout",
+-]
+-
+-[[package]]
+-name = "metal2vulkan-validation"
+-version = "0.1.0"
+-dependencies = [
+- "ash",
+- "base64",
+- "libc",
+- "memchr",
+- "metal2vulkan",
+- "objc2",
+- "objc2-foundation",
+- "objc2-metal",
+- "reqwest",
+- "rusqlite",
+- "schemars",
+- "serde",
+- "serde_json",
+- "sha2",
+- "wait-timeout",
+-]
+-
+-[[package]]
+-name = "mio"
+-version = "1.2.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "4b18443e9c262bfe8fa82f51666e2642c53393f7e5c27b3e1aeab922cff5b9d8"
+-dependencies = [
+- "libc",
+- "wasi",
+- "windows-sys 0.61.2",
+-]
+-
+-[[package]]
+-name = "objc2"
+-version = "0.6.4"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "3a12a8ed07aefc768292f076dc3ac8c48f3781c8f2d5851dd3d98950e8c5a89f"
+-dependencies = [
+- "objc2-encode",
+-]
+-
+-[[package]]
+-name = "objc2-core-foundation"
+-version = "0.3.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536"
+-dependencies = [
+- "bitflags",
+- "dispatch2",
+- "objc2",
+-]
+-
+-[[package]]
+-name = "objc2-encode"
+-version = "4.1.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ef25abbcd74fb2609453eb695bd2f860d389e457f67dc17cafc8b8cbc89d0c33"
+-
+-[[package]]
+-name = "objc2-foundation"
+-version = "0.3.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272"
+-dependencies = [
+- "bitflags",
+- "block2",
+- "libc",
+- "objc2",
+- "objc2-core-foundation",
+-]
+-
+-[[package]]
+-name = "objc2-metal"
+-version = "0.3.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a0125f776a10d00af4152d74616409f0d4a2053a6f57fa5b7d6aa2854ac04794"
+-dependencies = [
+- "bitflags",
+- "block2",
+- "dispatch2",
+- "objc2",
+- "objc2-core-foundation",
+- "objc2-foundation",
+-]
+-
+-[[package]]
+-name = "once_cell"
+-version = "1.21.4"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+-
+-[[package]]
+-name = "percent-encoding"
+-version = "2.3.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
+-
+-[[package]]
+-name = "pin-project-lite"
+-version = "0.2.17"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+-
+-[[package]]
+-name = "pkg-config"
+-version = "0.3.34"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+-
+-[[package]]
+-name = "potential_utf"
+-version = "0.1.6"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d83eb9bc6d8e5cf568e7a1101d60ee05e81ed50ea106026f3d18deeb046d7661"
+-dependencies = [
+- "zerovec",
+-]
+-
+-[[package]]
+-name = "proc-macro2"
+-version = "1.0.107"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
+-dependencies = [
+- "unicode-ident",
+-]
+-
+-[[package]]
+-name = "quinn"
+-version = "0.11.12"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "4051e23e9185c255a7e33ef59cdbca87a22d359052eecd22fc6b901fb37d9d11"
+-dependencies = [
+- "bytes",
+- "cfg_aliases",
+- "pin-project-lite",
+- "quinn-proto",
+- "quinn-udp",
+- "rustc-hash",
+- "rustls",
+- "socket2",
+- "thiserror",
+- "tokio",
+- "tracing",
+- "web-time",
+-]
+-
+-[[package]]
+-name = "quinn-proto"
+-version = "0.11.18"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a9746dbde176634f4f2f1faf2404e30a31b2bc1e9cafb5329c95d8177a18c9fc"
+-dependencies = [
+- "bytes",
+- "getrandom 0.4.3",
+- "lru-slab",
+- "rand",
+- "rand_pcg",
+- "ring",
+- "rustc-hash",
+- "rustls",
+- "rustls-pki-types",
+- "slab",
+- "thiserror",
+- "tinyvec",
+- "tracing",
+- "web-time",
+-]
+-
+-[[package]]
+-name = "quinn-udp"
+-version = "0.5.15"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "35a133f956daabe89a61a685c2649f13d82d5aa4bd5d12d1277e1072a21c0694"
+-dependencies = [
+- "cfg_aliases",
+- "libc",
+- "once_cell",
+- "socket2",
+- "tracing",
+- "windows-sys 0.61.2",
+-]
+-
+-[[package]]
+-name = "quote"
+-version = "1.0.47"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
+-dependencies = [
+- "proc-macro2",
+-]
+-
+-[[package]]
+-name = "r-efi"
+-version = "6.0.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
+-
+-[[package]]
+-name = "rand"
+-version = "0.10.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "c7f5fa3a058cd35567ef9bfa5e75732bee0f9e4c55fa90477bef2dfcdbc4be80"
+-dependencies = [
+- "chacha20",
+- "getrandom 0.4.3",
+- "rand_core",
+-]
+-
+-[[package]]
+-name = "rand_core"
+-version = "0.10.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
+-
+-[[package]]
+-name = "rand_pcg"
+-version = "0.10.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "caa0f4137e1c0a72f4c651489402276c8e8e1cf081f3b0ba156d2cbeef09e86a"
+-dependencies = [
+- "rand_core",
+-]
+-
+-[[package]]
+-name = "ref-cast"
+-version = "1.0.27"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7e440fb4e4b4147295338efb76001ab9e4efc0e5839df2c47fc5ac2381d365c3"
+-dependencies = [
+- "ref-cast-impl",
+-]
+-
+-[[package]]
+-name = "ref-cast-impl"
+-version = "1.0.27"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "92ecd8964f8453721699a1ed72037b0db49ce2f5a5138486ee89bed6f67cdf3a"
+-dependencies = [
+- "proc-macro2",
+- "quote",
+- "syn 3.0.5",
+-]
+-
+-[[package]]
+-name = "reqwest"
+-version = "0.12.28"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "eddd3ca559203180a307f12d114c268abf583f59b03cb906fd0b3ff8646c1147"
+-dependencies = [
+- "base64",
+- "bytes",
+- "futures-channel",
+- "futures-core",
+- "futures-util",
+- "http",
+- "http-body",
+- "http-body-util",
+- "hyper",
+- "hyper-rustls",
+- "hyper-util",
+- "js-sys",
+- "log",
+- "percent-encoding",
+- "pin-project-lite",
+- "quinn",
+- "rustls",
+- "rustls-pki-types",
+- "serde",
+- "serde_json",
+- "serde_urlencoded",
+- "sync_wrapper",
+- "tokio",
+- "tokio-rustls",
+- "tower",
+- "tower-http",
+- "tower-service",
+- "url",
+- "wasm-bindgen",
+- "wasm-bindgen-futures",
+- "web-sys",
+- "webpki-roots",
+-]
+-
+-[[package]]
+-name = "ring"
+-version = "0.17.14"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a4689e6c2294d81e88dc6261c768b63bc4fcdb852be6d1352498b114f61383b7"
+-dependencies = [
+- "cc",
+- "cfg-if",
+- "getrandom 0.2.17",
+- "libc",
+- "untrusted",
+- "windows-sys 0.52.0",
+-]
+-
+-[[package]]
+-name = "rusqlite"
+-version = "0.32.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7753b721174eb8ff87a9a0e799e2d7bc3749323e773db92e0984debb00019d6e"
+-dependencies = [
+- "bitflags",
+- "fallible-iterator",
+- "fallible-streaming-iterator",
+- "hashlink",
+- "libsqlite3-sys",
+- "smallvec",
+-]
+-
+-[[package]]
+-name = "rustc-hash"
+-version = "2.1.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d"
+-
+-[[package]]
+-name = "rustls"
+-version = "0.23.45"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0d41d731c7d2f962d1ccc364cec258de3c0e93b38c2fb3ba97ac74513048d634"
+-dependencies = [
+- "once_cell",
+- "ring",
+- "rustls-pki-types",
+- "rustls-webpki",
+- "subtle",
+- "zeroize",
+-]
+-
+-[[package]]
+-name = "rustls-pki-types"
+-version = "1.15.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "2f4925028c7eb5d1fcdaf196971378ed9d2c1c4efc7dc5d011256f76c99c0a96"
+-dependencies = [
+- "web-time",
+- "zeroize",
+-]
+-
+-[[package]]
+-name = "rustls-webpki"
+-version = "0.103.15"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f3c3cf1d8b1e7d4927e2d154c3fcb02979afb9939629c62cd9048d4f07b60ac2"
+-dependencies = [
+- "ring",
+- "rustls-pki-types",
+- "untrusted",
+-]
+-
+-[[package]]
+-name = "rustversion"
+-version = "1.0.23"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+-
+-[[package]]
+-name = "ryu"
+-version = "1.0.23"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
+-
+-[[package]]
+-name = "schemars"
+-version = "1.2.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "687274d293b6cdc6e73e0fee520bf2049650090d7164f87672d212a3c530cf4a"
+-dependencies = [
+- "dyn-clone",
+- "ref-cast",
+- "schemars_derive",
+- "serde",
+- "serde_json",
+-]
+-
+-[[package]]
+-name = "schemars_derive"
+-version = "1.2.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d98c67716b46af2f0b8cf752abc930f6f9aecfbf671ecfb531db8a31dbe4e2ba"
+-dependencies = [
+- "proc-macro2",
+- "quote",
+- "serde_derive_internals",
+- "syn 3.0.5",
+-]
+-
+-[[package]]
+-name = "serde"
+-version = "1.0.229"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+-dependencies = [
+- "serde_core",
+- "serde_derive",
+-]
+-
+-[[package]]
+-name = "serde_core"
+-version = "1.0.229"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+-dependencies = [
+- "serde_derive",
+-]
+-
+-[[package]]
+-name = "serde_derive"
+-version = "1.0.229"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+-dependencies = [
+- "proc-macro2",
+- "quote",
+- "syn 3.0.5",
+-]
+-
+-[[package]]
+-name = "serde_derive_internals"
+-version = "0.30.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f852137cce035d6a4df67ccce505ff6b3e9fd3a10e3e52b24dc71e650bb1a9bd"
+-dependencies = [
+- "proc-macro2",
+- "quote",
+- "syn 3.0.5",
+-]
+-
+-[[package]]
+-name = "serde_json"
+-version = "1.0.151"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+-dependencies = [
+- "itoa",
+- "memchr",
+- "serde",
+- "serde_core",
+- "zmij",
+-]
+-
+-[[package]]
+-name = "serde_urlencoded"
+-version = "0.7.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d3491c14715ca2294c4d6a88f15e84739788c1d030eed8c110436aafdaa2f3fd"
+-dependencies = [
+- "form_urlencoded",
+- "itoa",
+- "ryu",
+- "serde",
+-]
+-
+-[[package]]
+-name = "sha2"
+-version = "0.10.9"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
+-dependencies = [
+- "cfg-if",
+- "cpufeatures 0.2.17",
+- "digest",
+-]
+-
+-[[package]]
+-name = "shlex"
+-version = "2.0.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+-
+-[[package]]
+-name = "slab"
+-version = "0.4.12"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
+-
+-[[package]]
+-name = "smallvec"
+-version = "1.16.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ba467056f1b547ed52077911161fc86985becbc60e8e1857c8a144dab0def891"
+-
+-[[package]]
+-name = "socket2"
+-version = "0.6.5"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
+-dependencies = [
+- "libc",
+- "windows-sys 0.61.2",
+-]
+-
+-[[package]]
+-name = "spirv"
+-version = "0.4.0+sdk-1.4.341.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d9571ea910ebd84c86af4b3ed27f9dbdc6ad06f17c5f96146b2b671e2976744f"
+-dependencies = [
+- "bitflags",
+-]
+-
+-[[package]]
+-name = "stable_deref_trait"
+-version = "1.2.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
+-
+-[[package]]
+-name = "subtle"
+-version = "2.6.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
+-
+-[[package]]
+-name = "syn"
+-version = "2.0.119"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297"
+-dependencies = [
+- "proc-macro2",
+- "quote",
+- "unicode-ident",
+-]
+-
+-[[package]]
+-name = "syn"
+-version = "3.0.5"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "12df2e0110f65b775f769bb17ef989067a1d931b2eb822bd4346631eeada89f9"
+-dependencies = [
+- "proc-macro2",
+- "quote",
+- "unicode-ident",
+-]
+-
+-[[package]]
+-name = "sync_wrapper"
+-version = "1.0.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0bf256ce5efdfa370213c1dabab5935a12e49f2c58d15e9eac2870d3b4f27263"
+-dependencies = [
+- "futures-core",
+-]
+-
+-[[package]]
+-name = "synstructure"
+-version = "0.13.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "728a70f3dbaf5bab7f0c4b1ac8d7ae5ea60a4b5549c8a5914361c99147a709d2"
+-dependencies = [
+- "proc-macro2",
+- "quote",
+- "syn 2.0.119",
+-]
+-
+-[[package]]
+-name = "thiserror"
+-version = "2.0.20"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ec86235f5fcc2a73650310756d2ac5b138a5780bbbdfae3eeccec992c435ba4f"
+-dependencies = [
+- "thiserror-impl",
+-]
+-
+-[[package]]
+-name = "thiserror-impl"
+-version = "2.0.20"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "bc04cd3e1236dd4a98afca4569f2deb3f120e5422a4023be2cb683f8486292af"
+-dependencies = [
+- "proc-macro2",
+- "quote",
+- "syn 3.0.5",
+-]
+-
+-[[package]]
+-name = "tinystr"
+-version = "0.8.4"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "b1e27c91459209c2986af3dcf603a5a74a4368754ce37414f59acc971167f643"
+-dependencies = [
+- "displaydoc",
+- "zerovec",
+-]
+-
+-[[package]]
+-name = "tinyvec"
+-version = "1.13.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
+-
+-[[package]]
+-name = "tokio"
+-version = "1.53.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "202caea871b69668250d242070849eb495be178ed697a3e98aebce5bc81a0bed"
+-dependencies = [
+- "bytes",
+- "libc",
+- "mio",
+- "pin-project-lite",
+- "socket2",
+- "windows-sys 0.61.2",
+-]
+-
+-[[package]]
+-name = "tokio-rustls"
+-version = "0.26.5"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "b0c85f2c3ef0b1cd58b36682f4b17aaa995f0e5db534d85692b4903abce21f67"
+-dependencies = [
+- "rustls",
+- "tokio",
+-]
+-
+-[[package]]
+-name = "tower"
+-version = "0.5.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ebe5ef63511595f1344e2d5cfa636d973292adc0eec1f0ad45fae9f0851ab1d4"
+-dependencies = [
+- "futures-core",
+- "futures-util",
+- "pin-project-lite",
+- "sync_wrapper",
+- "tokio",
+- "tower-layer",
+- "tower-service",
+-]
+-
+-[[package]]
+-name = "tower-http"
+-version = "0.6.11"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "4cfcf7e2740e6fc6d4d688b4ef00650406bb94adf4731e43c096c3a19fe40840"
+-dependencies = [
+- "bitflags",
+- "bytes",
+- "futures-util",
+- "http",
+- "http-body",
+- "pin-project-lite",
+- "tower",
+- "tower-layer",
+- "tower-service",
+- "url",
+-]
+-
+-[[package]]
+-name = "tower-layer"
+-version = "0.3.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "121c2a6cda46980bb0fcd1647ffaf6cd3fc79a013de288782836f6df9c48780e"
+-
+-[[package]]
+-name = "tower-service"
+-version = "0.3.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
+-
+-[[package]]
+-name = "tracing"
+-version = "0.1.44"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
+-dependencies = [
+- "pin-project-lite",
+- "tracing-core",
+-]
+-
+-[[package]]
+-name = "tracing-core"
+-version = "0.1.36"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
+-dependencies = [
+- "once_cell",
+-]
+-
+-[[package]]
+-name = "try-lock"
+-version = "0.2.5"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
+-
+-[[package]]
+-name = "typenum"
+-version = "1.20.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+-
+-[[package]]
+-name = "unicode-ident"
+-version = "1.0.24"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75"
+-
+-[[package]]
+-name = "untrusted"
+-version = "0.9.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
+-
+-[[package]]
+-name = "url"
+-version = "2.5.8"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+-dependencies = [
+- "form_urlencoded",
+- "idna",
+- "percent-encoding",
+- "serde",
+-]
+-
+-[[package]]
+-name = "utf8_iter"
+-version = "1.0.4"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "b6c140620e7ffbb22c2dee59cafe6084a59b5ffc27a8859a5f0d494b5d52b6be"
+-
+-[[package]]
+-name = "vcpkg"
+-version = "0.2.15"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
+-
+-[[package]]
+-name = "version_check"
+-version = "0.9.5"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+-
+-[[package]]
+-name = "wait-timeout"
+-version = "0.2.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "09ac3b126d3914f9849036f826e054cbabdc8519970b8998ddaf3b5bd3c65f11"
+-dependencies = [
+- "libc",
+-]
+-
+-[[package]]
+-name = "want"
+-version = "0.3.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "bfa7760aed19e106de2c7c0b581b509f2f25d3dacaf737cb82ac61bc6d760b0e"
+-dependencies = [
+- "try-lock",
+-]
+-
+-[[package]]
+-name = "wasi"
+-version = "0.11.1+wasi-snapshot-preview1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
+-
+-[[package]]
+-name = "wasm-bindgen"
+-version = "0.2.128"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "aecb87a33d3b0c5e3b7aa46336eaf486cffafbd281b195e4c8b80d50df2351bf"
+-dependencies = [
+- "cfg-if",
+- "once_cell",
+- "rustversion",
+- "wasm-bindgen-macro",
+- "wasm-bindgen-shared",
+-]
+-
+-[[package]]
+-name = "wasm-bindgen-futures"
+-version = "0.4.78"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "6ef4c5d3d2cdf5c54f4231181768f5510842e350db025faf1f7163b1030ed928"
+-dependencies = [
+- "js-sys",
+- "wasm-bindgen",
+-]
+-
+-[[package]]
+-name = "wasm-bindgen-macro"
+-version = "0.2.128"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a690d511e3c1a8b3a55e33511e3c2c00c78415cd23650f32b808627f5696b9ed"
+-dependencies = [
+- "quote",
+- "wasm-bindgen-macro-support",
+-]
+-
+-[[package]]
+-name = "wasm-bindgen-macro-support"
+-version = "0.2.128"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "411e4887f0071ef2d2164a9d5fdf2d20efbef78fccd3a78b0c10a1dc5295e48a"
+-dependencies = [
+- "bumpalo",
+- "proc-macro2",
+- "quote",
+- "syn 3.0.5",
+- "wasm-bindgen-shared",
+-]
+-
+-[[package]]
+-name = "wasm-bindgen-shared"
+-version = "0.2.128"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "81941cd78d0c92026c33e5e01312845a4cb1e9af3407f9134b100dd03144103e"
+-dependencies = [
+- "unicode-ident",
+-]
+-
+-[[package]]
+-name = "web-sys"
+-version = "0.3.105"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9fbddc4a036f00ec4f18c83445bd3115cb306a91da554919a099d9222fe4a7f8"
+-dependencies = [
+- "js-sys",
+- "wasm-bindgen",
+-]
+-
+-[[package]]
+-name = "web-time"
+-version = "1.1.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
+-dependencies = [
+- "js-sys",
+- "wasm-bindgen",
+-]
+-
+-[[package]]
+-name = "webpki-roots"
+-version = "1.0.9"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7dcd9d09a39985f5344844e66b0c530a33843579125f23e21e9f0f220850f22a"
+-dependencies = [
+- "rustls-pki-types",
+-]
+-
+-[[package]]
+-name = "windows-link"
+-version = "0.2.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
+-
+-[[package]]
+-name = "windows-sys"
+-version = "0.52.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
+-dependencies = [
+- "windows-targets",
+-]
+-
+-[[package]]
+-name = "windows-sys"
+-version = "0.61.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
+-dependencies = [
+- "windows-link",
+-]
+-
+-[[package]]
+-name = "windows-targets"
+-version = "0.52.6"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9b724f72796e036ab90c1021d4780d4d3d648aca59e491e6b98e725b84e99973"
+-dependencies = [
+- "windows_aarch64_gnullvm",
+- "windows_aarch64_msvc",
+- "windows_i686_gnu",
+- "windows_i686_gnullvm",
+- "windows_i686_msvc",
+- "windows_x86_64_gnu",
+- "windows_x86_64_gnullvm",
+- "windows_x86_64_msvc",
+-]
+-
+-[[package]]
+-name = "windows_aarch64_gnullvm"
+-version = "0.52.6"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "32a4622180e7a0ec044bb555404c800bc9fd9ec262ec147edd5989ccd0c02cd3"
+-
+-[[package]]
+-name = "windows_aarch64_msvc"
+-version = "0.52.6"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "09ec2a7bb152e2252b53fa7803150007879548bc709c039df7627cabbd05d469"
+-
+-[[package]]
+-name = "windows_i686_gnu"
+-version = "0.52.6"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "8e9b5ad5ab802e97eb8e295ac6720e509ee4c243f69d781394014ebfe8bbfa0b"
+-
+-[[package]]
+-name = "windows_i686_gnullvm"
+-version = "0.52.6"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0eee52d38c090b3caa76c563b86c3a4bd71ef1a819287c19d586d7334ae8ed66"
+-
+-[[package]]
+-name = "windows_i686_msvc"
+-version = "0.52.6"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "240948bc05c5e7c6dabba28bf89d89ffce3e303022809e73deaefe4f6ec56c66"
+-
+-[[package]]
+-name = "windows_x86_64_gnu"
+-version = "0.52.6"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "147a5c80aabfbf0c7d901cb5895d1de30ef2907eb21fbbab29ca94c5b08b1a78"
+-
+-[[package]]
+-name = "windows_x86_64_gnullvm"
+-version = "0.52.6"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "24d5b23dc417412679681396f2b49f3de8c1473deb516bd34410872eff51ed0d"
+-
+-[[package]]
+-name = "windows_x86_64_msvc"
+-version = "0.52.6"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
+-
+-[[package]]
+-name = "writeable"
+-version = "0.6.4"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
+-
+-[[package]]
+-name = "yoke"
+-version = "0.8.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "709fe23a0424b6a435d82152b1bd3fdfb0833487d5fa90d05d42762a9891fef5"
+-dependencies = [
+- "stable_deref_trait",
+- "yoke-derive",
+- "zerofrom",
+-]
+-
+-[[package]]
+-name = "yoke-derive"
+-version = "0.8.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "de844c262c8848816172cef550288e7dc6c7b7814b4ee56b3e1553f275f1858e"
+-dependencies = [
+- "proc-macro2",
+- "quote",
+- "syn 2.0.119",
+- "synstructure",
+-]
+-
+-[[package]]
+-name = "zerocopy"
+-version = "0.8.57"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d35102a9f36d089ccae9e4c6802bc118be4487b80aaffc0ab4e0cf5ce92d2873"
+-dependencies = [
+- "zerocopy-derive",
+-]
+-
+-[[package]]
+-name = "zerocopy-derive"
+-version = "0.8.57"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "146c01f5ab44258da43cf276c74a2763db2ff3969c9c652c3f2de07041d0b2bc"
+-dependencies = [
+- "proc-macro2",
+- "quote",
+- "syn 2.0.119",
+-]
+-
+-[[package]]
+-name = "zerofrom"
+-version = "0.1.8"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0ec05a11813ea801ff6d75110ad09cd0824ddba17dfe17128ea0d5f68e6c5272"
+-dependencies = [
+- "zerofrom-derive",
+-]
+-
+-[[package]]
+-name = "zerofrom-derive"
+-version = "0.1.7"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "11532158c46691caf0f2593ea8358fed6bbf68a0315e80aae9bd41fbade684a1"
+-dependencies = [
+- "proc-macro2",
+- "quote",
+- "syn 2.0.119",
+- "synstructure",
+-]
+-
+-[[package]]
+-name = "zeroize"
+-version = "1.9.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e13c156562582aa81c60cb29407084cdb54c4164760106ab78e6c5b0858cf64e"
+-
+-[[package]]
+-name = "zerotrie"
+-version = "0.2.5"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "4ea269c3bd32f0a32c321907a2ae912ba6f4649bb0fc764a15627e99a7095a3f"
+-dependencies = [
+- "displaydoc",
+- "yoke",
+- "zerofrom",
+-]
+-
+-[[package]]
+-name = "zerovec"
+-version = "0.11.8"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "bb0464e17806c1d976d5cba29399c7f08e516e279e2ba493f63123b5fca67dd8"
+-dependencies = [
+- "yoke",
+- "zerofrom",
+- "zerovec-derive",
+-]
+-
+-[[package]]
+-name = "zerovec-derive"
+-version = "0.11.6"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "34df6fc39dbd26ddc9c10e6a2984476e13acce22e64e4487636ef494369225da"
+-dependencies = [
+- "proc-macro2",
+- "quote",
+- "syn 3.0.5",
+ ]
+ 
+ [[package]]
+diff --git a/translator/src/lib.rs b/translator/src/lib.rs
+index 807b298..a83b17b 100644
+--- a/translator/src/lib.rs
++++ b/translator/src/lib.rs
+@@ -1218,6 +1218,7 @@ fn finish_module(
+     let _ = b78_tcg::state_readonly_psb(&mut out, kern, options.descriptor_layout);
+     native::decay_short_access_chains_module(&mut out);
+     native::retype_punned_access_chains_module(&mut out);
++    native::retarget_multisampled_lod_fetches_module(&mut out);
+     if let Some(failure) = native::owned_module_failure(&out) {
+         if let Some(path) = env_vars::retry_dump() {
+             let _ = std::fs::write(path, assemble_finished_module(&out));
+diff --git a/translator/src/meta/mod.rs b/translator/src/meta/mod.rs
+index 895179c..4237bbe 100644
+--- a/translator/src/meta/mod.rs
++++ b/translator/src/meta/mod.rs
+@@ -434,6 +434,12 @@ pub enum KernRole {
+     },
+     ThreadPositionInGrid,
+     StageInput(u32),
++    /// `air.patch_control_point_input`: the opaque argument a kernel hands to its patch control-point function, whose
++    /// calls read the stage-in attributes of an explicit element (KernMeta::patch_control_point).
++    PatchControlPointInput,
++    /// `air.stage_in_grid_origin` / `air.stage_in_grid_size`: the stage-in region the encoder was given.
++    StageInGridOrigin,
++    StageInGridSize,
+     VariantAbsentTexture,
+     Other,
+ }
+@@ -441,6 +447,9 @@ pub enum KernRole {
+ #[derive(Clone, Debug, Default)]
+ pub struct KernMeta {
+     pub roles: Vec<(u32, KernRole)>,
++    /// The kernel's patch control-point function and its fields (one stage-in attribute location each), when it
++    /// declares `air.patch_control_point_input`.
++    pub patch_control_point: Option<(String, Vec<PatchControlPointField>)>,
+     pub unmodelled_input_params: Vec<(u32, String)>,
+     pub aliased_implicit_imageblock_params: Vec<u32>,
+     pub aliased_implicit_imageblock_planes: HashMap<u32, Vec<AliasedImageblockPlane>>,
+@@ -548,6 +557,9 @@ impl KernRole {
+             | Self::ThreadIndexInThreadgroup
+             | Self::ExecutionGroup { .. }
+             | Self::ThreadPositionInGrid
++            | Self::PatchControlPointInput
++            | Self::StageInGridOrigin
++            | Self::StageInGridSize
+             | Self::VariantAbsentTexture
+             | Self::Other => None,
+         }
+@@ -665,6 +677,7 @@ fn parse_air_kernel_meta_with_nodes(
+     let mut texture_type_names = HashMap::default();
+     let mut declared_descriptor_counts = HashMap::default();
+     let mut stage_input_type_names = HashMap::default();
++    let mut patch_control_point = None;
+     let mut top_level_texture_locations: Vec<u32> = vec![];
+     let mut indirect_buffer_struct_refs: Vec<(u32, u32, u32)> = vec![];
+     for r in refs_in(nodes.get(&in_ref)?) {
+@@ -783,6 +796,28 @@ fn parse_air_kernel_meta_with_nodes(
+                 }
+                 KernRole::StageInput(resource_location(node, idx))
+             }
++            "patch_control_point_input" => {
++                let refs = refs_in(node);
++                let function = refs
++                    .first()
++                    .and_then(|reference| nodes.get(reference))
++                    .and_then(|body| pointer_symbol(body));
++                let fields = refs
++                    .iter()
++                    .skip(1)
++                    .filter_map(|reference| nodes.get(reference))
++                    .map(|field| PatchControlPointField {
++                        location: location_index_with_static(field, 0, &static_int_globals),
++                        type_name: arg_type_name(field),
++                    })
++                    .collect::<Vec<_>>();
++                if let Some(function) = function {
++                    patch_control_point = Some((function, fields));
++                }
++                KernRole::PatchControlPointInput
++            }
++            "stage_in_grid_origin" => KernRole::StageInGridOrigin,
++            "stage_in_grid_size" => KernRole::StageInGridSize,
+             VARIANT_ABSENT_TEXTURE_ROLE => KernRole::VariantAbsentTexture,
+             _ if declares_disabled_texture(&strs) => KernRole::VariantAbsentTexture,
+             other => stage_execution_group_role(Stage::Kernel, other).map_or(
+@@ -835,6 +870,7 @@ fn parse_air_kernel_meta_with_nodes(
+     }
+     Some(KernMeta {
+         roles,
++        patch_control_point,
+         unmodelled_input_params,
+         aliased_implicit_imageblock_params,
+         aliased_implicit_imageblock_planes,
+@@ -1864,9 +1900,12 @@ pub const KERNEL_INPUT_ROLES: &[&str] = &[
+     "indirect_buffer",
+     "instance_acceleration_structure",
+     "intersection_function_table",
++    "patch_control_point_input",
+     "primitive_acceleration_structure",
+     "sampler",
+     "stage_in",
++    "stage_in_grid_origin",
++    "stage_in_grid_size",
+     "texture",
+     "thread_index_in_threadgroup",
+     "thread_position_in_grid",
+diff --git a/translator/src/native/emitter/functions.rs b/translator/src/native/emitter/functions.rs
+index 2ab7902..6a149de 100644
+--- a/translator/src/native/emitter/functions.rs
++++ b/translator/src/native/emitter/functions.rs
+@@ -2422,7 +2422,143 @@ impl Emitter {
+             .collect()
+     }
+ 
++    /// Workgroup globals that are only ever handed, as they are, to raw workgroup helper parameters.
++    ///
++    /// Apple's GL tessellation-control kernel (`gld_air.kernel_cs_main_template`) receives its threadgroup arrays
++    /// (`@vsOut`, `@csOutVertex`, `@csOutTessLevels`, each a typed array) as `ptr addrspace(3)` parameters and indexes
++    /// them by run-time byte strides read from a constant buffer, so those parameters are raw word views
++    /// (`raw_workgroup_array_type`). Logical SPIR-V cannot turn a pointer to the typed array into a pointer to the word
++    /// array, and the call was refused ("cannot reinterpret workgroup pointer arg ... without a logical-pointer
++    /// bitcast"). A global whose every reference is such an argument is declared as the word array itself; nothing in
++    /// the module reads it through its typed shape. Anything else that names the global, or a global larger than the
++    /// word view, keeps its declared type and the call is refused as before.
++    pub(super) fn scan_raw_workgroup_view_globals(&mut self) -> Result<HashSet<String>, String> {
++        fn collect_globals(value: &LlValue, out: &mut Vec<String>) {
++            match value {
++                LlValue::Global(name) => out.push(name.clone()),
++                LlValue::Vector(values) | LlValue::Array(values) | LlValue::Struct(values) => {
++                    for value in values {
++                        collect_globals(&value.value, out);
++                    }
++                }
++                LlValue::Splat(value) => collect_globals(&value.value, out),
++                LlValue::Gep(gep) => {
++                    collect_globals(&gep.base.value, out);
++                    for index in &gep.indices {
++                        collect_globals(&index.value, out);
++                    }
++                }
++                LlValue::IntToPtr { source, .. } => collect_globals(&source.value, out),
++                _ => {}
++            }
++        }
++        let globals = self.ir.globals.clone();
++        let functions = self.ir.functions.clone();
++        let candidates: HashSet<String> = globals
++            .iter()
++            .filter(|global| global.addrspace == 3)   // a workgroup variable carries no initializer in SPIR-V
++            .map(|global| global.name.clone())
++            .collect();
++        if candidates.is_empty() {
++            return Ok(HashSet::default());
++        }
++        let functions_by_name: HashMap<&str, &LlFunction> =
++            functions.iter().map(|f| (f.name.as_str(), f)).collect();
++        let mut as_raw_arg: HashSet<String> = HashSet::default();
++        let mut other_use: HashSet<String> = HashSet::default();
++        for function in &functions {
++            for inst in function.carrier_insts() {
++                if let Some(call) = inst.call().as_deref() {
++                    let callee = functions_by_name.get(call.callee.as_str()).copied();
++                    for (index, arg) in call.args.iter().enumerate() {
++                        let LlValue::Global(name) = &arg.value else {
++                            let mut nested = Vec::new();
++                            collect_globals(&arg.value, &mut nested);
++                            other_use.extend(nested);
++                            continue;
++                        };
++                        if !candidates.contains(name) {
++                            continue;
++                        }
++                        let raw_param = callee.and_then(|callee| {
++                            let (param_name, param_ty) = callee.params.get(index)?;
++                            let is_ptr3 = matches!(self.resolve_type(param_ty), Ok(LlType::Ptr(3)));
++                            (is_ptr3
++                                && self
++                                    .ir
++                                    .raw_buffer_params
++                                    .contains(&(callee.name.clone(), param_name.clone()))
++                                && self
++                                    .concrete_vector_workgroup_raw_param_pointee(&callee.name, index, param_name)
++                                    .is_none())
++                            .then_some(())
++                        });
++                        if raw_param.is_some() {
++                            as_raw_arg.insert(name.clone());
++                        } else {
++                            other_use.insert(name.clone());
++                        }
++                    }
++                    continue;
++                }
++                let mut seen = Vec::new();
++                for operand in &inst.operands {
++                    if let TirOperand::Const { value, .. } = operand {
++                        collect_globals(value, &mut seen);
++                    }
++                }
++                if let Some(values) = inst.phi_values() {
++                    for value in values {
++                        collect_globals(value, &mut seen);
++                    }
++                }
++                if let Some(gep) = inst.gep().as_deref() {
++                    collect_globals(&gep.base.value, &mut seen);
++                }
++                if let Some(load) = inst.load().as_deref() {
++                    collect_globals(&load.ptr.value, &mut seen);
++                }
++                if let Some(store) = inst.store().as_deref() {
++                    collect_globals(&store.0.value, &mut seen);
++                    collect_globals(&store.1.value, &mut seen);
++                }
++                if let Some(arms) = inst.select_arms().as_deref() {
++                    collect_globals(&arms.0.value, &mut seen);
++                    collect_globals(&arms.1.value, &mut seen);
++                }
++                if let Some((source, _)) = inst.bitcast() {
++                    collect_globals(&source.value, &mut seen);
++                }
++                if let Some(uses) = &inst.uses {
++                    for name in uses {
++                        if candidates.contains(name) || candidates.contains(&format!("@{name}")) {
++                            seen.push(name.clone());
++                        }
++                    }
++                }
++                other_use.extend(seen);
++            }
++        }
++        let raw_bytes = 4 * 2048u64;
++        let mut out = HashSet::default();
++        for global in &globals {
++            if !as_raw_arg.contains(&global.name) || other_use.contains(&global.name) {
++                continue;
++            }
++            let resolve = |t: &LlType| self.resolve_type(t).unwrap_or_else(|_| t.clone());
++            let fits = crate::layout::native_size_align(&global.ty, &resolve)
++                .is_some_and(|(size, _)| size <= raw_bytes);
++            if fits {
++                out.insert(global.name.clone());
++            }
++        }
++        Ok(out)
++    }
++
+     pub(super) fn global_declared_pointee(&mut self, global: &LlGlobal) -> Result<LlType, String> {
++        if global.addrspace == 3 && self.raw_workgroup_view_globals.contains(&global.name) {
++            return Ok(raw_workgroup_array_type());
++        }
+         let ty = self.resolve_type(&global.ty)?;
+         if global.addrspace == 3
+             && ty == LlType::Float
+diff --git a/translator/src/native/emitter/memory/store.rs b/translator/src/native/emitter/memory/store.rs
+index bc70d35..3405278 100644
+--- a/translator/src/native/emitter/memory/store.rs
++++ b/translator/src/native/emitter/memory/store.rs
+@@ -86,10 +86,76 @@ impl Emitter {
+                 }
+                 Ok(())
+             }
++            LlType::Struct(_) | LlType::Array(..) => {
++                self.emit_raw_aggregate_store_at(ty, value, raw, 0, access_align, instructions)
++            }
+             scalar => self.emit_raw_scalar_store(scalar, value, raw, 0, access_align, instructions),
+         }
+     }
+ 
++    /// A whole struct or array stored through a raw (byte-offset) pointer: each member is extracted and stored at its
++    /// own offset, laid out by `raw_size_align`'s rules (members at their alignment, arrays at their element stride).
++    /// Apple GL's tessellation-control kernel writes each vertex shader's output struct into threadgroup memory this
++    /// way (`store { <4 x float> x6 } %v, ptr addrspace(3) %p`).
++    fn emit_raw_aggregate_store_at(
++        &mut self,
++        ty: &LlType,
++        value: Word,
++        raw: &RawBufferOffset,
++        extra_byte: u64,
++        access_align: Option<u64>,
++        instructions: &mut Vec<Instruction>,
++    ) -> Result<(), String> {
++        let ty = self.resolve_type(ty)?;
++        let members: Vec<(LlType, u64)> = match &ty {
++            LlType::Struct(fields) => {
++                let mut off = 0u64;
++                let mut out = Vec::with_capacity(fields.len());
++                for field in fields {
++                    let field = self.resolve_type(field)?;
++                    let (size, align) = self.raw_type_size_align(&field)?;
++                    off = off.div_ceil(align) * align;
++                    out.push((field, off));
++                    off += size;
++                }
++                out
++            }
++            LlType::Array(elem, len) => {
++                let elem = self.resolve_type(elem)?;
++                let (size, align) = self.raw_type_size_align(&elem)?;
++                let stride = size.div_ceil(align) * align;
++                (0..u64::from(*len)).map(|i| (elem.clone(), i * stride)).collect()
++            }
++            LlType::Vector(elem, lanes) => {
++                let elem = self.resolve_type(elem)?;
++                let (size, _) = self.raw_type_size_align(&elem)?;
++                (0..u64::from(*lanes)).map(|i| (elem.clone(), i * size)).collect()
++            }
++            scalar => {
++                return self.emit_raw_scalar_store(scalar, value, raw, extra_byte, access_align, instructions)
++            }
++        };
++        for (index, (member_ty, member_off)) in members.into_iter().enumerate() {
++            let member_ty_id = self.type_id(&member_ty)?;
++            let member = self.fresh();
++            instructions.push(Self::inst(
++                Op::CompositeExtract,
++                Some(member_ty_id),
++                Some(member),
++                vec![Operand::IdRef(value), Operand::LiteralBit32(index as u32)],
++            ));
++            self.emit_raw_aggregate_store_at(
++                &member_ty,
++                member,
++                raw,
++                extra_byte + member_off,
++                access_align,
++                instructions,
++            )?;
++        }
++        Ok(())
++    }
++
+     pub(in crate::native::emitter) fn emit_raw_u32_addressable(
+         &mut self,
+         raw: &RawBufferOffset,
+diff --git a/translator/src/native/emitter/mod.rs b/translator/src/native/emitter/mod.rs
+index 57ae618..be4fba5 100644
+--- a/translator/src/native/emitter/mod.rs
++++ b/translator/src/native/emitter/mod.rs
+@@ -58,6 +58,7 @@ pub(super) struct Emitter {
+     global_values: HashMap<String, (Word, LlType)>,
+     int_atomic_reinterpret_globals: HashSet<String>,
+     byte_view_reinterpret_globals: HashSet<String>,
++    raw_workgroup_view_globals: HashSet<String>,
+     flat_scalar_reinterpret_globals: HashMap<String, LlType>,
+     gep_provenance: HashMap<String, GepProvenance>,
+     workgroup_padding_byte_pointers: HashMap<String, WorkgroupPaddingBytePointer>,
+@@ -372,6 +373,7 @@ impl Emitter {
+             global_values: HashMap::default(),
+             int_atomic_reinterpret_globals: HashSet::default(),
+             byte_view_reinterpret_globals: HashSet::default(),
++            raw_workgroup_view_globals: HashSet::default(),
+             flat_scalar_reinterpret_globals: HashMap::default(),
+             gep_provenance: HashMap::default(),
+             workgroup_padding_byte_pointers: HashMap::default(),
+@@ -2573,6 +2575,7 @@ impl Emitter {
+         self.byte_view_reinterpret_globals = attempt!(self.scan_byte_view_reinterpret_globals());
+         self.flat_scalar_reinterpret_globals =
+             attempt!(self.scan_flat_scalar_reinterpret_globals());
++        self.raw_workgroup_view_globals = attempt!(self.scan_raw_workgroup_view_globals());
+         for global in &globals {
+             attempt!(self.emit_global(global));
+         }
+diff --git a/translator/src/native/mod.rs b/translator/src/native/mod.rs
+index 55ce046..7b15b1d 100644
+--- a/translator/src/native/mod.rs
++++ b/translator/src/native/mod.rs
+@@ -35,6 +35,7 @@ mod atomic_image_format;
+ mod copy_memory_logical;
+ mod stencil_export;
+ mod punned_access_chain;
++mod ms_lod_fetch;
+ mod short_access_chain;
+ mod wg_atomic;
+ 
+@@ -267,6 +268,11 @@ pub(crate) fn decay_short_access_chains_module(module: &mut crate::spirv_module:
+     short_access_chain::decay_short_access_chains(module)
+ }
+ 
++/// See ms_lod_fetch: a Lod texel fetch of a multisampled image (GL's disableMultisample branch) reads sample 0.
++pub(crate) fn retarget_multisampled_lod_fetches_module(module: &mut crate::spirv_module::Module) -> usize {
++    ms_lod_fetch::retarget_multisampled_lod_fetches(module)
++}
++
+ /// See punned_access_chain: a chain landing on a member whose scalar type differs from its result pointee.
+ pub(crate) fn retype_punned_access_chains_module(module: &mut crate::spirv_module::Module) -> usize {
+     punned_access_chain::retype_punned_access_chains(module)
+diff --git a/translator/src/native/ms_lod_fetch.rs b/translator/src/native/ms_lod_fetch.rs
+new file mode 100644
+index 0000000..3dcc74f
+--- /dev/null
++++ b/translator/src/native/ms_lod_fetch.rs
+@@ -0,0 +1,65 @@
++//! A plain texel read (OpImageFetch with a Lod operand) of an image whose type is multisampled.
++//!
++//! Apple's OpenGL compiler lowers `texelFetch` on a `sampler2DMS` passed to a GLSL helper into BOTH reads of the same
++//! texture, chosen at run time:
++//!
++//! ```text
++//! normal.i:                   air.read_texture_2d_ms(%tex, coord, i32 0, i32 0)
++//! disableMultisampleBlock.i:  %t = bitcast %tex;  air.read_texture_2d(%t, coord, i32 0, i32 0)
++//! ```
++//!
++//! where `%tex` is the helper's phi over the texture units. The second read's lowering cannot see that its image is
++//! multisampled (the value reaches it through the phi and the bitcast; the image's real type is only known once the
++//! phi is resolved), so it gets `Lod`, which Vulkan does not allow on a multisampled image, and the owned-module check
++//! refuses the whole fragment function. OpenGL then draws every frame in software (Unigine Heaven: ~20 s per frame).
++//!
++//! A multisampled image has exactly one level, so the only valid Lod is 0; the read becomes `Sample <same value>`,
++//! i.e. sample 0 - what the branch reads on a multisampled texture. Only an OpImageFetch whose image VALUE is typed
++//! multisampled AND whose image operands are exactly `Lod <id>` is touched; everything else is left as it was.
++
++use std::collections::{HashMap, HashSet};
++
++use crate::spirv_module::{Module, Operand};
++use spirv::{Op, Word};
++
++pub(crate) fn retarget_multisampled_lod_fetches(module: &mut Module) -> usize {
++    let mut ms_image_types: HashSet<Word> = HashSet::new();
++    let mut value_types: HashMap<Word, Word> = HashMap::new();
++    for inst in module.all_inst_iter() {
++        if inst.class.opcode == Op::TypeImage
++            && matches!(inst.operands.get(4), Some(Operand::LiteralBit32(1)))
++        {
++            if let Some(id) = inst.result_id {
++                ms_image_types.insert(id);
++            }
++        }
++        if let (Some(id), Some(ty)) = (inst.result_id, inst.result_type) {
++            value_types.insert(id, ty);
++        }
++    }
++    if ms_image_types.is_empty() {
++        return 0;
++    }
++    let mut retargeted = 0;
++    for function in &mut module.functions {
++        for block in &mut function.blocks {
++            for inst in &mut block.instructions {
++                if inst.class.opcode != Op::ImageFetch || inst.operands.len() != 4 {
++                    continue;
++                }
++                let image_is_ms = matches!(inst.operands.first(), Some(Operand::IdRef(image))
++                    if value_types.get(image).is_some_and(|ty| ms_image_types.contains(ty)));
++                if !image_is_ms {
++                    continue;
++                }
++                if let Some(Operand::ImageOperands(mask)) = inst.operands.get_mut(2) {
++                    if *mask == spirv::ImageOperands::LOD {
++                        *mask = spirv::ImageOperands::SAMPLE;
++                        retargeted += 1;
++                    }
++                }
++            }
++        }
++    }
++    retargeted
++}
+diff --git a/translator/src/passes/mod.rs b/translator/src/passes/mod.rs
+index 3bfc0cc..1d9dd0c 100644
+--- a/translator/src/passes/mod.rs
++++ b/translator/src/passes/mod.rs
+@@ -77,6 +77,17 @@ pub struct StageInLayout {
+     pub stride: u32,
+     pub step: StageInStep,
+     pub rate: u32,
++    /// MTLStepFunctionThreadPositionInGrid{X,Y}Indexed: the grid position picks an entry of the index buffer
++    /// (KernelStageIn::index) and that entry is the element.
++    pub indexed: bool,
++}
++
++/// The stage-in index buffer of an indexed step function (MTLStageInputOutputDescriptor indexType/indexBufferIndex).
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct StageInIndex {
++    pub buffer_index: u32,
++    /// MTLIndexTypeUInt32 (else UInt16).
++    pub wide: bool,
+ }
+ 
+ pub const STAGE_IN_MAX_ATTRIBUTES: usize = 16;
+@@ -86,6 +97,19 @@ pub const STAGE_IN_MAX_LAYOUTS: usize = 31;
+ pub struct KernelStageIn {
+     pub attributes: [Option<StageInAttribute>; STAGE_IN_MAX_ATTRIBUTES],
+     pub layouts: [Option<StageInLayout>; STAGE_IN_MAX_LAYOUTS],
++    /// The index buffer of indexed step functions; None when the caller did not say (an indexed layout is refused).
++    pub index: Option<StageInIndex>,
++    /// The buffer argument index where the encoder's stage-in region arrives as six 32-bit words (origin xyz, size
++    /// xyz, the MTLStageInRegionIndirectArguments layout). nullmoth 2.9's compute encoder drops setStageInRegion:, so
++    /// a host that delivers the region there says so; without it `stage_in_grid_*` inputs are refused and the region
++    /// origin is not added to stage-in elements.
++    pub region_buffer: Option<u32>,
++    /// The buffer argument index where the host delivers one 32-bit word per Metal buffer index (0..31): how many bytes
++    /// it moved that binding DOWN to a 16-byte aligned offset. nullmoth 2.9 binds a compute buffer whose offset is not
++    /// 16-byte aligned (Vulkan's storage-buffer offset alignment) to a zero dummy; Apple GL binds interleaved vertex
++    /// attributes at offsets like 8 or 24 and the index buffer at firstIndex * 2. The stage-in fetches (attribute words,
++    /// index buffer entries) add these bytes back. None: bindings are used as bound.
++    pub remainder_buffer: Option<u32>,
+ }
+ 
+ impl KernelStageIn {
+@@ -418,6 +442,12 @@ struct Ctx {
+     typed_dummy_slots: bool,
+     vertex_amplification_count: u32,
+     kernel_stage_in: KernelStageIn,
++    /// Word views (StorageBuffer runtime array of uint) of the stage-in index buffer and of the stage-in region buffer,
++    /// declared by build_stage_input when the kernel needs them.
++    stage_in_index_var: Option<Word>,
++    stage_in_region_var: Option<Word>,
++    /// Word view of KernelStageIn::remainder_buffer, when the host delivers it.
++    stage_in_remainder_var: Option<Word>,
+     runtime_sampler_states: [Option<RuntimeSamplerState>; SAMPLER_ARGUMENT_COUNT_USIZE],
+     runtime_storage_image_states: [Option<RuntimeStorageImageState>; TEXTURE_ARGUMENT_COUNT_USIZE],
+     threadgroup_memory_lengths: [Option<u32>; THREADGROUP_BUFFER_ARGUMENT_COUNT_USIZE],
+@@ -513,6 +543,9 @@ impl Ctx {
+             typed_dummy_slots: options.typed_dummy_slots,
+             vertex_amplification_count: options.vertex_amplification_count,
+             kernel_stage_in: options.kernel_stage_in,
++            stage_in_index_var: None,
++            stage_in_region_var: None,
++            stage_in_remainder_var: None,
+             runtime_sampler_states: options.runtime_sampler_states,
+             runtime_storage_image_states: options.runtime_storage_image_states,
+             threadgroup_memory_lengths: options.threadgroup_memory_lengths,
+diff --git a/translator/src/passes/resources/collapse.rs b/translator/src/passes/resources/collapse.rs
+index d9df8b7..937fed2 100644
+--- a/translator/src/passes/resources/collapse.rs
++++ b/translator/src/passes/resources/collapse.rs
+@@ -968,6 +968,30 @@ pub(in crate::passes) fn apply_bindings(
+                 )?;
+                 splices.push((pid, value));
+             }
++            ParamBinding::StageInRegion { first_word, out_ty } => {
++                let (element_ty, lanes) = scalar_or_vector_component_live(ctx, out_ty)
++                    .ok_or("stage-in region input is not a scalar or vector")?;
++                let uint_ty = ctx.ty_uint();
++                let mut components = Vec::new();
++                for lane in 0..lanes.unwrap_or(1) {
++                    let mut word = load_stage_in_region_word(ctx, &mut loads, first_word + lane)?;
++                    if element_ty != uint_ty {
++                        let id = ctx.module.fresh_id();
++                        loads.push(Instruction::new(Op::Bitcast, Some(element_ty), Some(id), vec![Operand::IdRef(word)]));
++                        word = id;
++                    }
++                    components.push(Operand::IdRef(word));
++                }
++                let value = if lanes.is_none() {
++                    let Some(Operand::IdRef(id)) = components.first().cloned() else { unreachable!() };
++                    id
++                } else {
++                    let id = ctx.module.fresh_id();
++                    loads.push(Instruction::new(Op::CompositeConstruct, Some(out_ty), Some(id), components));
++                    id
++                };
++                splices.push((pid, value));
++            }
+             ParamBinding::WorkgroupMemory { var } => {
+                 splices.push((pid, var));
+                 workgroup_vars.push(var);
+@@ -2436,8 +2460,7 @@ fn load_stage_in_attribute(
+     attribute: crate::passes::StageInAttribute,
+     layout: crate::passes::StageInLayout,
+ ) -> Result<Word, String> {
+-    use crate::passes::air_calls::GLSLstd450;
+-    use crate::passes::{StageInFormat as F, StageInStep};
++    use crate::passes::StageInStep;
+     let uint_ty = ctx.ty_uint();
+     let v3u = ctx.ty_vec_uint(3);
+     let emit = |ctx: &mut Ctx, loads: &mut Vec<Instruction>, op: Op, ty: Word, operands: Vec<Operand>| {
+@@ -2458,18 +2481,166 @@ fn load_stage_in_attribute(
+                 }
+                 None => relative,
+             };
+-            if layout.rate > 1 {
+-                let rate = ctx.const_uint(layout.rate);
+-                emit(ctx, loads, Op::UDiv, uint_ty, vec![Operand::IdRef(absolute), Operand::IdRef(rate)])
+-            } else {
+-                absolute
+-            }
++            stage_in_element_of_position(ctx, loads, absolute, axis, layout)?
++        }
++    };
++    // an indexed layout reads where the application's indices point: clamped (clamp_word_index)
++    load_stage_in_attribute_at(ctx, loads, var, value_ty, element, attribute, layout, layout.indexed)
++}
++
++/// The stage-in element a grid position (or a control-point index) reads, by Metal's stage-in rules: an indexed step
++/// function looks the position up in the index buffer, a step rate divides it, and the stage-in region's origin on
++/// that axis is added (MoltenVK sets the region to (first vertex | base vertex, first instance, count, instances) the
++/// same way, and Apple's GL tessellation template adds the origin to the index it fetches for gl_VertexID). The origin
++/// is added only when the host delivers the region (KernelStageIn::region_buffer).
++pub(in crate::passes) fn stage_in_element_of_position(
++    ctx: &mut Ctx,
++    loads: &mut Vec<Instruction>,
++    position: Word,
++    axis: u32,
++    layout: crate::passes::StageInLayout,
++) -> Result<Word, String> {
++    let uint_ty = ctx.ty_uint();
++    let emit = |ctx: &mut Ctx, loads: &mut Vec<Instruction>, op: Op, ty: Word, operands: Vec<Operand>| {
++        let id = ctx.module.fresh_id();
++        loads.push(Instruction::new(op, Some(ty), Some(id), operands));
++        id
++    };
++    let mut element = position;
++    if layout.indexed {
++        let index = ctx.kernel_stage_in.index.ok_or_else(|| {
++            format!("stage-in layout of buffer {} uses an indexed step function, but no index buffer was described", layout.buffer_index)
++        })?;
++        let var = ctx
++            .stage_in_index_var
++            .ok_or("stage-in index buffer was not declared for an indexed step function")?;
++        let ptr_ty = ctx.ty_ptr(StorageClass::StorageBuffer, uint_ty);
++        let zero = ctx.const_uint(0);
++        // the host moved a misaligned index buffer binding down by these bytes (KernelStageIn::remainder_buffer)
++        if let Some(bytes) = load_stage_in_remainder(ctx, loads, index.buffer_index) {
++            let shift = ctx.const_uint(if index.wide { 2 } else { 1 });
++            let entries = emit(ctx, loads, Op::ShiftRightLogical, uint_ty, vec![Operand::IdRef(bytes), Operand::IdRef(shift)]);
++            element = emit(ctx, loads, Op::IAdd, uint_ty, vec![Operand::IdRef(element), Operand::IdRef(entries)]);
+         }
++        element = if index.wide {
++            let at = clamp_word_index(ctx, loads, var, element);
++            let pointer = emit(ctx, loads, Op::AccessChain, ptr_ty, vec![Operand::IdRef(var), Operand::IdRef(zero), Operand::IdRef(at)]);
++            emit(ctx, loads, Op::Load, uint_ty, vec![Operand::IdRef(pointer)])
++        } else {
++            let one = ctx.const_uint(1);
++            let four = ctx.const_uint(4);
++            let mask = ctx.const_uint(0xffff);
++            let word_index = emit(ctx, loads, Op::ShiftRightLogical, uint_ty, vec![Operand::IdRef(element), Operand::IdRef(one)]);
++            let word_index = clamp_word_index(ctx, loads, var, word_index);
++            let pointer = emit(ctx, loads, Op::AccessChain, ptr_ty, vec![Operand::IdRef(var), Operand::IdRef(zero), Operand::IdRef(word_index)]);
++            let word = emit(ctx, loads, Op::Load, uint_ty, vec![Operand::IdRef(pointer)]);
++            let odd = emit(ctx, loads, Op::BitwiseAnd, uint_ty, vec![Operand::IdRef(element), Operand::IdRef(one)]);
++            let shift = emit(ctx, loads, Op::ShiftLeftLogical, uint_ty, vec![Operand::IdRef(odd), Operand::IdRef(four)]);
++            let shifted = emit(ctx, loads, Op::ShiftRightLogical, uint_ty, vec![Operand::IdRef(word), Operand::IdRef(shift)]);
++            emit(ctx, loads, Op::BitwiseAnd, uint_ty, vec![Operand::IdRef(shifted), Operand::IdRef(mask)])
++        };
++    }
++    if layout.rate > 1 {
++        let rate = ctx.const_uint(layout.rate);
++        element = emit(ctx, loads, Op::UDiv, uint_ty, vec![Operand::IdRef(element), Operand::IdRef(rate)]);
++    }
++    if ctx.kernel_stage_in.region_buffer.is_some() {
++        let origin = load_stage_in_region_word(ctx, loads, axis)?;
++        element = emit(ctx, loads, Op::IAdd, uint_ty, vec![Operand::IdRef(element), Operand::IdRef(origin)]);
++    }
++    Ok(element)
++}
++
++/// `index` clamped to the last word of the word-view buffer `var` (OpArrayLength of its runtime array). Reads indexed by
++/// application data keep their descriptor (buffer address lowering), and nullmoth runs compute pipelines without
++/// bounds checks, so a read past the binding's end is an MMU fault that takes the channel down; Metal on Mac GPUs
++/// returns garbage instead. An empty binding (length 0) is left unclamped.
++pub(in crate::passes) fn clamp_word_index(ctx: &mut Ctx, loads: &mut Vec<Instruction>, var: Word, index: Word) -> Word {
++    use crate::passes::air_calls::GLSLstd450;
++    let uint_ty = ctx.ty_uint();
++    let one = ctx.const_uint(1);
++    let ext = ctx.glsl();
++    let mut emit = |ctx: &mut Ctx, op: Op, operands: Vec<Operand>| {
++        let id = ctx.module.fresh_id();
++        loads.push(Instruction::new(op, Some(uint_ty), Some(id), operands));
++        id
++    };
++    let len = emit(ctx, Op::ArrayLength, vec![Operand::IdRef(var), Operand::LiteralBit32(0)]);
++    let last = emit(ctx, Op::ISub, vec![Operand::IdRef(len), Operand::IdRef(one)]);
++    emit(ctx, Op::ExtInst, vec![
++        Operand::IdRef(ext),
++        Operand::LiteralExtInstInteger(GLSLstd450::UMin as u32),
++        Operand::IdRef(index),
++        Operand::IdRef(last),
++    ])
++}
++
++/// The bytes the host moved Metal buffer `buffer_index`'s binding down by (KernelStageIn::remainder_buffer), or None
++/// when it delivers no remainders.
++pub(in crate::passes) fn load_stage_in_remainder(ctx: &mut Ctx, loads: &mut Vec<Instruction>, buffer_index: u32) -> Option<Word> {
++    let var = ctx.stage_in_remainder_var?;
++    let uint_ty = ctx.ty_uint();
++    let ptr_ty = ctx.ty_ptr(StorageClass::StorageBuffer, uint_ty);
++    let zero = ctx.const_uint(0);
++    let at = ctx.const_uint(buffer_index);
++    let pointer = ctx.module.fresh_id();
++    loads.push(Instruction::new(Op::AccessChain, Some(ptr_ty), Some(pointer), vec![Operand::IdRef(var), Operand::IdRef(zero), Operand::IdRef(at)]));
++    let value = ctx.module.fresh_id();
++    loads.push(Instruction::new(Op::Load, Some(uint_ty), Some(value), vec![Operand::IdRef(pointer)]));
++    Some(value)
++}
++
++/// Word `word` (0..6: origin xyz, size xyz) of the stage-in region the host delivered.
++pub(in crate::passes) fn load_stage_in_region_word(
++    ctx: &mut Ctx,
++    loads: &mut Vec<Instruction>,
++    word: u32,
++) -> Result<Word, String> {
++    let var = ctx
++        .stage_in_region_var
++        .ok_or("the stage-in region buffer was not declared")?;
++    let uint_ty = ctx.ty_uint();
++    let ptr_ty = ctx.ty_ptr(StorageClass::StorageBuffer, uint_ty);
++    let zero = ctx.const_uint(0);
++    let at = ctx.const_uint(word);
++    let pointer = ctx.module.fresh_id();
++    loads.push(Instruction::new(Op::AccessChain, Some(ptr_ty), Some(pointer), vec![Operand::IdRef(var), Operand::IdRef(zero), Operand::IdRef(at)]));
++    let value = ctx.module.fresh_id();
++    loads.push(Instruction::new(Op::Load, Some(uint_ty), Some(value), vec![Operand::IdRef(pointer)]));
++    Ok(value)
++}
++
++/// The fetch half of `load_stage_in_attribute`: the attribute of stage-in element `element` (a uint id), read from
++/// its buffer by the layout's stride and the attribute's offset, converted from its format to `value_ty`. Also used
++/// for a kernel's patch control points, whose element is the index the kernel passes to its control-point function.
++pub(in crate::passes) fn load_stage_in_attribute_at(
++    ctx: &mut Ctx,
++    loads: &mut Vec<Instruction>,
++    var: Word,
++    value_ty: Word,
++    element: Word,
++    attribute: crate::passes::StageInAttribute,
++    layout: crate::passes::StageInLayout,
++    clamp: bool,
++) -> Result<Word, String> {
++    use crate::passes::air_calls::GLSLstd450;
++    use crate::passes::StageInFormat as F;
++    let uint_ty = ctx.ty_uint();
++    let emit = |ctx: &mut Ctx, loads: &mut Vec<Instruction>, op: Op, ty: Word, operands: Vec<Operand>| {
++        let id = ctx.module.fresh_id();
++        loads.push(Instruction::new(op, Some(ty), Some(id), operands));
++        id
+     };
+     let stride_words = ctx.const_uint(layout.stride / 4);
+     let scaled = emit(ctx, loads, Op::IMul, uint_ty, vec![Operand::IdRef(element), Operand::IdRef(stride_words)]);
+     let offset_words = ctx.const_uint(attribute.offset / 4);
+-    let first = emit(ctx, loads, Op::IAdd, uint_ty, vec![Operand::IdRef(scaled), Operand::IdRef(offset_words)]);
++    let mut first = emit(ctx, loads, Op::IAdd, uint_ty, vec![Operand::IdRef(scaled), Operand::IdRef(offset_words)]);
++    // the host moved a misaligned binding down by these bytes (KernelStageIn::remainder_buffer); added before the clamp
++    if let Some(bytes) = load_stage_in_remainder(ctx, loads, attribute.buffer_index) {
++        let two = ctx.const_uint(2);
++        let words = emit(ctx, loads, Op::ShiftRightLogical, uint_ty, vec![Operand::IdRef(bytes), Operand::IdRef(two)]);
++        first = emit(ctx, loads, Op::IAdd, uint_ty, vec![Operand::IdRef(first), Operand::IdRef(words)]);
++    }
+ 
+     let word_count = attribute.format.bytes() / 4;
+     let ptr_ty = ctx.ty_ptr(StorageClass::StorageBuffer, uint_ty);
+@@ -2482,6 +2653,7 @@ fn load_stage_in_attribute(
+             let step = ctx.const_uint(k);
+             emit(ctx, loads, Op::IAdd, uint_ty, vec![Operand::IdRef(first), Operand::IdRef(step)])
+         };
++        let index = if clamp { clamp_word_index(ctx, loads, var, index) } else { index };
+         let pointer = emit(ctx, loads, Op::AccessChain, ptr_ty, vec![Operand::IdRef(var), Operand::IdRef(zero), Operand::IdRef(index)]);
+         words.push(emit(ctx, loads, Op::Load, uint_ty, vec![Operand::IdRef(pointer)]));
+     }
+diff --git a/translator/src/passes/stage_input/mod.rs b/translator/src/passes/stage_input/mod.rs
+index 6d53ceb..adb5c30 100644
+--- a/translator/src/passes/stage_input/mod.rs
++++ b/translator/src/passes/stage_input/mod.rs
+@@ -242,6 +242,8 @@ pub(in crate::passes) enum ParamBinding {
+         index_var: Word,
+         dispatch_var: Option<Word>,
+     },
++    /// `air.stage_in_grid_origin` (first_word 0) / `air.stage_in_grid_size` (3) from the stage-in region buffer.
++    StageInRegion { first_word: u32, out_ty: Word },
+     WorkgroupMemory { var: Word },
+     Value { val: Word },
+     ZeroValue { val: Word },
+@@ -454,6 +456,16 @@ pub(super) fn build_stage_input(
+         }
+     }
+ 
++    if let (Stage::Kernel, Some(meta)) = (stage, kern) {
++        declare_kernel_stage_in_buffers(
++            ctx,
++            meta,
++            &mut stage_in_buffer_vars,
++            &mut buffer_structs,
++            &mut global_invocation_id_var,
++        )?;
++    }
++
+     for (i, (pid, pty)) in params.iter().enumerate() {
+         let idx = i as u32;
+         let role_is = |s: &str| match stage {
+@@ -525,6 +537,22 @@ pub(super) fn build_stage_input(
+                 _ => s == "other",
+             },
+         };
++        let region_word = match (stage, kern.and_then(|m| m.role_of(idx))) {
++            (Stage::Kernel, Some(KernRole::StageInGridOrigin)) => Some(0),
++            (Stage::Kernel, Some(KernRole::StageInGridSize)) => Some(3),
++            _ => None,
++        };
++        if let Some(first_word) = region_word {
++            if ctx.stage_in_region_var.is_none() {
++                return Err(format!(
++                    "entry parameter {idx} reads the stage-in region (air.stage_in_grid_{}), which this host does not \
++                     deliver (nullmoth 2.9's compute encoder drops setStageInRegion:)",
++                    if first_word == 0 { "origin" } else { "size" }
++                ));
++            }
++            bindings.push((*pid, ParamBinding::StageInRegion { first_word, out_ty: *pty }));
++            continue;
++        }
+         let execution_group = match stage {
+             Stage::Fragment => match frag.and_then(|meta| meta.role_of(idx)) {
+                 Some(FragRole::ExecutionGroup { fact, lanes }) => Some((*fact, *lanes)),
+@@ -655,28 +683,12 @@ pub(super) fn build_stage_input(
+                     attribute.attribute, attribute.offset, layout.stride
+                 ));
+             }
+-            let var = match stage_in_buffer_vars.get(&attribute.buffer_index) {
+-                Some(var) => *var,
+-                None => {
+-                    let uint_ty = ctx.ty_uint();
+-                    let rta = ctx.ty_runtime_array(uint_ty);
+-                    let block_ty = ctx.module.fresh_id();
+-                    ctx.new_globals.push(type_inst(Op::TypeStruct, block_ty, vec![Operand::IdRef(rta)]));
+-                    let pptr = ctx.ty_ptr(StorageClass::StorageBuffer, block_ty);
+-                    let var = ctx.module.fresh_id();
+-                    ctx.new_globals.push(Instruction::new(
+-                        Op::Variable,
+-                        Some(pptr),
+-                        Some(var),
+-                        vec![Operand::StorageClass(StorageClass::StorageBuffer)],
+-                    ));
+-                    let binding = buffer_resource_binding(descriptor_layout, attribute.buffer_index)?;
+-                    decorate_binding(&mut ctx.module, var, descriptor_layout.set, binding);
+-                    buffer_structs.push((var, block_ty));
+-                    stage_in_buffer_vars.insert(attribute.buffer_index, var);
+-                    var
+-                }
+-            };
++            let var = stage_in_word_buffer_var(
++                ctx,
++                &mut stage_in_buffer_vars,
++                &mut buffer_structs,
++                attribute.buffer_index,
++            )?;
+             let index_var = bind_kernel_v3uint_builtin_once(
+                 ctx,
+                 &mut global_invocation_id_var,
+@@ -2253,6 +2265,16 @@ pub(super) fn build_stage_input(
+         );
+     }
+     lower_patch_control_point_calls(ctx, entry_idx, vert, &all_defs)?;
++    if matches!(stage, Stage::Kernel) {
++        lower_kernel_patch_control_point_calls(
++            ctx,
++            kern,
++            &all_defs,
++            &stage_in_buffer_vars,
++            global_invocation_id_var,
++            kernel_grid_push_constant_var,
++        )?;
++    }
+     lower_buffer_address_facts(ctx, entry_idx, BufferAddressRoles { kern, vert, frag })?;
+ 
+     Ok(defs)
+@@ -2331,6 +2353,250 @@ fn tess_coord_prefix_lanes(
+     }
+ }
+ 
++/// A word view (StorageBuffer struct { uint[] }) of Metal buffer argument `buffer_index`, one per index.
++fn stage_in_word_buffer_var(
++    ctx: &mut Ctx,
++    vars: &mut HashMap<u32, Word>,
++    buffer_structs: &mut Vec<(Word, Word)>,
++    buffer_index: u32,
++) -> Result<Word, String> {
++    if let Some(var) = vars.get(&buffer_index) {
++        return Ok(*var);
++    }
++    let descriptor_layout = ctx.descriptor_layout;
++    let uint_ty = ctx.ty_uint();
++    let rta = ctx.ty_runtime_array(uint_ty);
++    let block_ty = ctx.module.fresh_id();
++    ctx.new_globals.push(type_inst(Op::TypeStruct, block_ty, vec![Operand::IdRef(rta)]));
++    let pptr = ctx.ty_ptr(StorageClass::StorageBuffer, block_ty);
++    let var = ctx.module.fresh_id();
++    ctx.new_globals.push(Instruction::new(
++        Op::Variable,
++        Some(pptr),
++        Some(var),
++        vec![Operand::StorageClass(StorageClass::StorageBuffer)],
++    ));
++    let binding = buffer_resource_binding(descriptor_layout, buffer_index)?;
++    decorate_binding(&mut ctx.module, var, descriptor_layout.set, binding);
++    buffer_structs.push((var, block_ty));
++    vars.insert(buffer_index, var);
++    Ok(var)
++}
++
++/// The buffers a kernel's stage-in needs besides its attribute buffers: the index buffer of an indexed step function
++/// and the stage-in region, plus the attribute buffers its patch control-point fields read. Declared before the
++/// parameters are bound so Block decoration and the interface cover them.
++fn declare_kernel_stage_in_buffers(
++    ctx: &mut Ctx,
++    meta: &KernMeta,
++    vars: &mut HashMap<u32, Word>,
++    buffer_structs: &mut Vec<(Word, Word)>,
++    global_invocation_id_var: &mut Option<Word>,
++) -> Result<(), String> {
++    let stage_in = ctx.kernel_stage_in;
++    let reads_region = meta
++        .roles
++        .iter()
++        .any(|(_, role)| matches!(role, KernRole::StageInGridOrigin | KernRole::StageInGridSize));
++    let has_stage_in = meta.roles.iter().any(|(_, role)| matches!(role, KernRole::StageInput(_)))
++        || meta.patch_control_point.is_some();
++    if let Some(region) = stage_in.region_buffer {
++        if reads_region || (has_stage_in && !stage_in.is_empty()) {
++            ctx.stage_in_region_var = Some(stage_in_word_buffer_var(ctx, vars, buffer_structs, region)?);
++        }
++    }
++    if let Some(remainders) = stage_in.remainder_buffer {
++        if has_stage_in && !stage_in.is_empty() {
++            ctx.stage_in_remainder_var = Some(stage_in_word_buffer_var(ctx, vars, buffer_structs, remainders)?);
++        }
++    }
++    let indexed = has_stage_in && stage_in.layouts.iter().flatten().any(|layout| layout.indexed);
++    if indexed {
++        if let Some(index) = stage_in.index {
++            ctx.stage_in_index_var = Some(stage_in_word_buffer_var(ctx, vars, buffer_structs, index.buffer_index)?);
++        }
++    }
++    if let Some((_, fields)) = meta.patch_control_point.as_ref() {
++        if !stage_in.is_empty() {
++            for field in fields {
++                let (attribute, layout) = stage_in.attribute(field.location).ok_or_else(|| {
++                    format!(
++                        "patch control-point field at location {} has no attribute in the stage-input layout",
++                        field.location
++                    )
++                })?;
++                if attribute.offset % 4 != 0 || layout.stride % 4 != 0 || layout.stride == 0 {
++                    return Err(format!(
++                        "patch control-point attribute {} at offset {} with stride {}: only 4-byte aligned layouts are supported",
++                        attribute.attribute, attribute.offset, layout.stride
++                    ));
++                }
++                stage_in_word_buffer_var(ctx, vars, buffer_structs, attribute.buffer_index)?;
++                if layout.step == crate::passes::StageInStep::GridY {
++                    bind_kernel_v3uint_builtin_once(ctx, global_invocation_id_var, BuiltIn::GlobalInvocationId);
++                }
++            }
++        }
++    }
++    Ok(())
++}
++
++/// The result type of instruction or parameter `id` anywhere in the module (None for a type or unknown id).
++fn value_type_in_module(ctx: &Ctx, defs: &HashMap<Word, Instruction>, id: Word) -> Option<Word> {
++    if let Some(def) = defs.get(&id) {
++        return def.result_type;
++    }
++    for function in &ctx.module.functions {
++        for parameter in &function.parameters {
++            if parameter.result_id == Some(id) {
++                return parameter.result_type;
++            }
++        }
++        for block in &function.blocks {
++            for instruction in &block.instructions {
++                if instruction.result_id == Some(id) {
++                    return instruction.result_type;
++                }
++            }
++        }
++    }
++    ctx.new_globals
++        .iter()
++        .find(|global| global.result_id == Some(id))
++        .and_then(|global| global.result_type)
++}
++
++/// A kernel's patch control-point function (Apple's GL tessellation template calls `gld.cs_cpf(index, input)` from a
++/// helper) returns the stage-in attributes of element `index`: each call, in whatever function it sits, becomes reads
++/// of the application's buffers by the pipeline's stage-in layout. Without a layout (the plugin's first, layout-less
++/// translation of a kernel it will translate again with its descriptor) the call yields zeros.
++fn lower_kernel_patch_control_point_calls(
++    ctx: &mut Ctx,
++    kern: Option<&KernMeta>,
++    defs: &HashMap<Word, Instruction>,
++    stage_in_buffer_vars: &HashMap<u32, Word>,
++    global_invocation_id_var: Option<Word>,
++    dispatch_var: Option<Word>,
++) -> Result<(), String> {
++    use crate::passes::StageInStep;
++    let Some((function_name, fields)) = kern.and_then(|meta| meta.patch_control_point.as_ref()) else {
++        return Ok(());
++    };
++    let function_id = ctx.module.debug_names.iter().find_map(|instruction| {
++        let [Operand::IdRef(id), Operand::LiteralString(name)] = instruction.operands.as_slice() else {
++            return None;
++        };
++        (instruction.class.opcode == Op::Name && name == function_name).then_some(*id)
++    });
++    let Some(function_id) = function_id else {
++        return Ok(());
++    };
++    let stage_in = ctx.kernel_stage_in;
++    let uint_ty = ctx.ty_uint();
++    let v3u = ctx.ty_vec_uint(3);
++    for function_idx in 0..ctx.module.functions.len() {
++        for block_idx in 0..ctx.module.functions[function_idx].blocks.len() {
++            let old = ctx.module.functions[function_idx].blocks[block_idx].instructions.clone();
++            if !old.iter().any(|instruction| {
++                instruction.class.opcode == Op::FunctionCall
++                    && instruction.operands.first() == Some(&Operand::IdRef(function_id))
++            }) {
++                continue;
++            }
++            let mut rewritten = Vec::with_capacity(old.len());
++            for instruction in old {
++                if instruction.class.opcode != Op::FunctionCall
++                    || instruction.operands.first() != Some(&Operand::IdRef(function_id))
++                {
++                    rewritten.push(instruction);
++                    continue;
++                }
++                let result = instruction.result_id.ok_or("patch control-point call has no result")?;
++                let result_ty = instruction.result_type.ok_or("patch control-point call has no result type")?;
++                if stage_in.is_empty() {
++                    let zero = ctx.const_zero(result_ty, defs);
++                    rewritten.push(Instruction::new(Op::CopyObject, Some(result_ty), Some(result), vec![Operand::IdRef(zero)]));
++                    continue;
++                }
++                let member_types = defs
++                    .get(&result_ty)
++                    .or_else(|| ctx.new_globals.iter().find(|global| global.result_id == Some(result_ty)))
++                    .filter(|definition| definition.class.opcode == Op::TypeStruct)
++                    .map(|definition| {
++                        definition
++                            .operands
++                            .iter()
++                            .filter_map(|operand| match operand {
++                                Operand::IdRef(id) => Some(*id),
++                                _ => None,
++                            })
++                            .collect::<Vec<_>>()
++                    })
++                    .ok_or("patch control-point function must return a struct")?;
++                if member_types.len() != fields.len() {
++                    return Err(format!(
++                        "patch control-point metadata has {} fields but the function returns {}",
++                        fields.len(),
++                        member_types.len()
++                    ));
++                }
++                let Some(Operand::IdRef(index)) = instruction.operands.get(1).cloned() else {
++                    return Err("patch control-point call has no index".into());
++                };
++                let mut loads = Vec::new();
++                let index = match value_type_in_module(ctx, defs, index) {
++                    Some(ty) if ty == uint_ty => index,
++                    Some(ty) => {
++                        let id = ctx.module.fresh_id();
++                        loads.push(Instruction::new(Op::Bitcast, Some(uint_ty), Some(id), vec![Operand::IdRef(index)]));
++                        let _ = ty;
++                        id
++                    }
++                    None => return Err("patch control-point index has no known type".into()),
++                };
++                let mut members = Vec::with_capacity(fields.len());
++                for (member_ty, field) in member_types.iter().copied().zip(fields) {
++                    let (attribute, layout) = stage_in
++                        .attribute(field.location)
++                        .ok_or_else(|| format!("patch control-point field at location {} has no stage-in attribute", field.location))?;
++                    let var = *stage_in_buffer_vars
++                        .get(&attribute.buffer_index)
++                        .ok_or("patch control-point attribute buffer was not declared")?;
++                    let element = match layout.step {
++                        StageInStep::Constant => ctx.const_uint(0),
++                        StageInStep::GridX => stage_in_element_of_position(ctx, &mut loads, index, 0, layout)?,
++                        StageInStep::GridY => {
++                            let gid_var = global_invocation_id_var
++                                .ok_or("patch control-point per-instance attribute needs the grid position")?;
++                            let gid = ctx.module.fresh_id();
++                            loads.push(Instruction::new(Op::Load, Some(v3u), Some(gid), vec![Operand::IdRef(gid_var)]));
++                            let relative = ctx.module.fresh_id();
++                            loads.push(Instruction::new(Op::CompositeExtract, Some(uint_ty), Some(relative), vec![Operand::IdRef(gid), Operand::LiteralBit32(1)]));
++                            let absolute = match dispatch_var {
++                                Some(dispatch) => {
++                                    let base = load_kernel_dispatch_component(ctx, &mut loads, dispatch, 4);
++                                    let id = ctx.module.fresh_id();
++                                    loads.push(Instruction::new(Op::IAdd, Some(uint_ty), Some(id), vec![Operand::IdRef(relative), Operand::IdRef(base)]));
++                                    id
++                                }
++                                None => relative,
++                            };
++                            stage_in_element_of_position(ctx, &mut loads, absolute, 1, layout)?
++                        }
++                    };
++                    members.push(Operand::IdRef(load_stage_in_attribute_at(
++                        ctx, &mut loads, var, member_ty, element, attribute, layout, true,
++                    )?));
++                }
++                rewritten.extend(loads);
++                rewritten.push(Instruction::new(Op::CompositeConstruct, Some(result_ty), Some(result), members));
++            }
++            ctx.module.functions[function_idx].blocks[block_idx].instructions = rewritten;
++        }
++    }
++    Ok(())
++}
++
+ fn lower_patch_control_point_calls(
+     ctx: &mut Ctx,
+     entry_idx: usize,
+diff --git a/translator/tests/kernel_stage_in_layout.rs b/translator/tests/kernel_stage_in_layout.rs
+index 435de27..ed26b59 100644
+--- a/translator/tests/kernel_stage_in_layout.rs
++++ b/translator/tests/kernel_stage_in_layout.rs
+@@ -14,7 +14,7 @@ fn layout(stride: u32, offsets: [u32; 3]) -> KernelStageIn {
+     s.attributes[0] = Some(StageInAttribute { attribute: 0, buffer_index: 1, offset: offsets[0], format: StageInFormat::Float3 });
+     s.attributes[1] = Some(StageInAttribute { attribute: 1, buffer_index: 1, offset: offsets[1], format: StageInFormat::UChar4Normalized });
+     s.attributes[2] = Some(StageInAttribute { attribute: 2, buffer_index: 1, offset: offsets[2], format: StageInFormat::Float2 });
+-    s.layouts[0] = Some(StageInLayout { buffer_index: 1, stride, step: StageInStep::GridX, rate: 1 });
++    s.layouts[0] = Some(StageInLayout { buffer_index: 1, stride, step: StageInStep::GridX, rate: 1, indexed: false });
+     s
+ }
+ 
+diff --git a/wrapper/examples/spvdis.rs b/wrapper/examples/spvdis.rs
+new file mode 100644
+index 0000000..714f4ee
+--- /dev/null
++++ b/wrapper/examples/spvdis.rs
+@@ -0,0 +1,8 @@
++// spvdis <file.spv>: print a SPIR-V module as text (rspirv), for debugging translations.
++use rspirv::binary::Disassemble;
++fn main() {
++    let path = std::env::args().nth(1).expect("usage: spvdis <file.spv>");
++    let bytes = std::fs::read(&path).expect("read");
++    let module = rspirv::dr::load_bytes(&bytes).expect("parse");
++    println!("{}", module.disassemble());
++}
+diff --git a/wrapper/src/gl_fold.rs b/wrapper/src/gl_fold.rs
+new file mode 100644
+index 0000000..f3047d8
+--- /dev/null
++++ b/wrapper/src/gl_fold.rs
+@@ -0,0 +1,867 @@
++//! Apple OpenGL's pipeline constants, folded.
++//!
++//! Apple's GL-on-Metal specializes its generic templates (the tessellation-control kernel
++//! `gld_air.kernel_cs_main_template` and its helpers) with `@gld.*` integer constants:
++//!
++//! ```text
++//! @gld.VSInInstanceID_offset = local_unnamed_addr addrspace(2) constant i32 0, align 4
++//! @gld.VSInVertexID_offset   = local_unnamed_addr addrspace(2) constant i32 -1, align 4
++//!   %45 = load i32, ptr addrspace(2) @gld.VSInInstanceID_offset, align 4
++//!   %46 = icmp eq i32 %45, -1
++//!   %47 = zext i32 %45 to i64
++//!   %48 = getelementptr inbounds i8, ptr %11, i64 %47          a byte offset into the vertex-input struct
++//! ```
++//!
++//! Metal's compiler folds these before anything else; the translator keeps the loads, so the byte offset into a private
++//! struct is not a constant and the module is refused ("a struct member index must be an OpConstant"), and the
++//! unused fields (offset -1 = "not read") sit behind branches that are never taken but still name an offset of
++//! 4294967295. Here, in the text, each function gets a small constant propagation: loads of initialized `@gld.*` i32
++//! constants, `zext`, integer arithmetic and `icmp` of literals, `br i1 true/false`, single-incoming phis; blocks no
++//! longer reachable are removed with their phi entries, and pure instructions left without a use are dropped.
++//! Then a constant byte offset into a pointer parameter (`getelementptr inbounds i8, ptr %11, i64 104`, gl_VertexID in
++//! the vertex-input struct) becomes a typed member GEP when every caller passes the same `alloca` of a literal struct
++//! and the offset is where a member starts: the translator reads an i8 GEP through an untyped parameter as "member 104".
++//! Apple's two control-point write helpers are inlined (inline_gld_write_helpers), typed GEPs over packed control-point
++//! structs become byte GEPs at the packed offsets (flatten_packed_geps), and the template's device writes skip padding
++//! patches (guard_template_writes).
++//! This runs only as a retry after the module has been refused, so a module that translates as written never changes.
++
++use std::collections::{HashMap, HashSet};
++
++use crate::gl_units::{is_ident_char, last_word, local_tokens, paren_span, split_top};
++
++fn gld_constants(lines: &[&str]) -> HashMap<String, i64> {
++    let mut out = HashMap::new();
++    for line in lines {
++        let Some(rest) = line.strip_prefix("@gld.") else { continue };
++        let Some(eq) = rest.find(" = ") else { continue };
++        let name = format!("gld.{}", &rest[..eq]);
++        if !name.chars().all(is_ident_char) {
++            continue;
++        }
++        let def = &rest[eq + 3..];
++        if def.contains(" global ") {
++            continue;
++        }
++        let Some(at) = def.find("constant i32 ") else { continue };
++        let value = def[at + "constant i32 ".len()..].split(|c: char| c == ',' || c.is_whitespace()).next().unwrap_or("");
++        if let Ok(v) = value.parse::<i64>() {
++            out.insert(name, v);
++        }
++    }
++    out
++}
++
++fn literal(s: &str) -> Option<i64> {
++    s.trim().parse::<i64>().ok()
++}
++
++fn s32(v: u64) -> i64 {
++    (v as u32) as i32 as i64
++}
++
++/// `%x = <rest>` -> (`%x`, rest)
++fn assignment(line: &str) -> Option<(&str, &str)> {
++    let t = line.trim_start();
++    if !t.starts_with('%') {
++        return None;
++    }
++    let eq = t.find(" = ")?;
++    Some((&t[..eq], &t[eq + 3..]))
++}
++
++/// The value an instruction folds to, as text, when its operands are literals.
++fn fold_value(rest: &str, consts: &HashMap<String, i64>) -> Option<String> {
++    if let Some(r) = rest.strip_prefix("load i32, ptr addrspace(2) @") {
++        let name = r.split(|c: char| c == ',' || c.is_whitespace()).next()?;
++        return consts.get(name).map(|v| v.to_string());
++    }
++    if let Some(r) = rest.strip_prefix("zext i32 ") {
++        let (v, ty) = r.split_once(" to ")?;
++        if ty.trim() != "i64" {
++            return None;
++        }
++        return Some(((literal(v)? as u64) & 0xffff_ffff).to_string());
++    }
++    if let Some(r) = rest.strip_prefix("icmp ") {
++        let (pred, r) = r.split_once(' ')?;
++        let r = r.strip_prefix("i32 ")?;
++        let (a, b) = r.split_once(", ")?;
++        let (a, b) = (literal(a)?, literal(b)?);
++        let (ua, ub) = ((a as u64) & 0xffff_ffff, (b as u64) & 0xffff_ffff);
++        let (sa, sb) = (s32(a as u64), s32(b as u64));
++        let v = match pred {
++            "eq" => ua == ub,
++            "ne" => ua != ub,
++            "ult" => ua < ub,
++            "ugt" => ua > ub,
++            "ule" => ua <= ub,
++            "uge" => ua >= ub,
++            "slt" => sa < sb,
++            "sgt" => sa > sb,
++            "sle" => sa <= sb,
++            "sge" => sa >= sb,
++            _ => return None,
++        };
++        return Some(if v { "true" } else { "false" }.to_string());
++    }
++    let mut words = rest.split(' ');
++    let op = words.next()?;
++    if !matches!(op, "add" | "sub" | "mul" | "udiv" | "urem" | "shl" | "and" | "or" | "xor") {
++        return None;
++    }
++    let mut r = &rest[op.len() + 1..];
++    loop {
++        if let Some(x) = r.strip_prefix("nuw ").or_else(|| r.strip_prefix("nsw ")).or_else(|| r.strip_prefix("exact ")) {
++            r = x;
++        } else {
++            break;
++        }
++    }
++    let r = r.strip_prefix("i32 ")?;
++    let (a, b) = r.split_once(", ")?;
++    let (a, b) = ((literal(a)? as u64) & 0xffff_ffff, (literal(b)? as u64) & 0xffff_ffff);
++    let v = match op {
++        "add" => a.wrapping_add(b),
++        "sub" => a.wrapping_sub(b),
++        "mul" => a.wrapping_mul(b),
++        "udiv" if b != 0 => a / b,
++        "urem" if b != 0 => a % b,
++        "shl" => a << (b & 31),
++        "and" => a & b,
++        "or" => a | b,
++        "xor" => a ^ b,
++        _ => return None,
++    };
++    Some(s32(v).to_string())
++}
++
++/// `phi T [ V, %L ]` with exactly one incoming value -> V
++fn single_phi(rest: &str) -> Option<String> {
++    let r = rest.strip_prefix("phi ")?;
++    let open = r.find('[')?;
++    let inner = &r[open + 1..];
++    let close = inner.find(']')?;
++    if inner[close + 1..].trim().is_empty() {
++        let (v, _) = inner[..close].split_once(',')?;
++        return Some(v.trim().to_string());
++    }
++    None
++}
++
++fn label_of(line: &str) -> Option<String> {
++    if line.starts_with(' ') || line.starts_with('\t') || line.starts_with(';') {
++        return None;
++    }
++    let colon = line.find(':')?;
++    let name = &line[..colon];
++    (!name.is_empty() && name.chars().all(is_ident_char)).then(|| format!("%{name}"))
++}
++
++fn strip_comment(line: &str) -> &str {
++    match line.find(';') {
++        Some(at) if !line[..at].contains('"') => &line[..at],
++        _ => line,
++    }
++}
++
++/// Labels named by `label %X` in a block's lines.
++fn successors(lines: &[String]) -> Vec<String> {
++    let mut out = Vec::new();
++    for line in lines {
++        let line = strip_comment(line);
++        let mut rest = line;
++        while let Some(at) = rest.find("label %") {
++            let tail = &rest[at + "label ".len()..];
++            let end = tail[1..].find(|c: char| !is_ident_char(c)).map_or(tail.len(), |e| e + 1);
++            out.push(tail[..end].to_string());
++            rest = &tail[end..];
++        }
++    }
++    out
++}
++
++/// Remove phi entries `[ V, %from ]` whose `from` is not in `keep`.
++fn prune_phi(line: &str, keep: &HashSet<String>) -> Option<String> {
++    let at = line.find(" = phi ")?;
++    let head_end = line[at..].find('[')? + at;
++    let mut entries: Vec<String> = Vec::new();
++    let mut rest = &line[head_end..];
++    let mut tail = String::new();
++    while let Some(open) = rest.find('[') {
++        let close = rest[open..].find(']')? + open;
++        entries.push(rest[open + 1..close].trim().to_string());
++        rest = &rest[close + 1..];
++        let t = rest.trim_start();
++        if let Some(t) = t.strip_prefix(',') {
++            rest = t;
++        } else {
++            tail = rest.to_string();
++            break;
++        }
++    }
++    let kept: Vec<&String> = entries
++        .iter()
++        .filter(|e| e.rsplit_once(',').is_some_and(|(_, from)| keep.contains(from.trim())))
++        .collect();
++    if kept.len() == entries.len() || kept.is_empty() {
++        return None;
++    }
++    let body = kept.iter().map(|e| format!("[ {e} ]")).collect::<Vec<_>>().join(", ");
++    Some(format!("{}{}{}", &line[..head_end], body, tail))
++}
++
++const PURE: &[&str] = &[
++    "getelementptr", "bitcast", "zext", "sext", "trunc", "extractelement", "insertelement", "add", "sub", "mul",
++    "udiv", "urem", "shl", "lshr", "ashr", "and", "or", "xor", "icmp", "select", "phi",
++];
++
++fn fold_function(body: Vec<String>, consts: &HashMap<String, i64>) -> (Vec<String>, bool) {
++    let mut body = body;
++    let mut any = false;
++    for _ in 0..64 {
++        let mut changed = false;
++        // 1. values that fold, and constant branches
++        let mut subst: HashMap<String, String> = HashMap::new();
++        let mut next = Vec::with_capacity(body.len());
++        for line in &body {
++            if let Some((name, rest)) = assignment(line) {
++                let rest = strip_comment(rest).trim_end();
++                if let Some(v) = fold_value(rest, consts).or_else(|| single_phi(rest)) {
++                    subst.insert(name.to_string(), v);
++                    continue;
++                }
++            }
++            let t = line.trim_start();
++            if let Some(r) = t.strip_prefix("br i1 ") {
++                let cond = r.split(',').next().unwrap_or("");
++                if cond == "true" || cond == "false" {
++                    let labels = successors(&[line.clone()]);
++                    if labels.len() == 2 {
++                        let take = if cond == "true" { &labels[0] } else { &labels[1] };
++                        let indent = &line[..line.len() - t.len()];
++                        let meta = r.find(", !").map_or("", |at| &r[at..]);
++                        next.push(format!("{indent}br label {take}{meta}"));
++                        changed = true;
++                        continue;
++                    }
++                }
++            }
++            next.push(line.clone());
++        }
++        if !subst.is_empty() {
++            changed = true;
++            // resolve chains (a -> %b -> 3)
++            for _ in 0..8 {
++                let snapshot = subst.clone();
++                for v in subst.values_mut() {
++                    if let Some(r) = snapshot.get(v.as_str()) {
++                        *v = r.clone();
++                    }
++                }
++            }
++            next = next.iter().map(|l| crate::gl_units::replace_locals(l, &subst)).collect();
++        }
++        body = next;
++
++        // 2. blocks: entry is everything before the first label
++        let mut blocks: Vec<(String, Vec<String>)> = vec![("%entry".to_string(), vec![])];
++        for line in &body {
++            if let Some(label) = label_of(line) {
++                blocks.push((label, vec![line.clone()]));
++            } else {
++                blocks.last_mut().unwrap().1.push(line.clone());
++            }
++        }
++        if blocks[0].1.iter().all(|l| l.trim().is_empty()) && blocks.len() > 1 {
++            blocks.remove(0);
++        }
++        let index: HashMap<String, usize> = blocks.iter().enumerate().map(|(i, b)| (b.0.clone(), i)).collect();
++        let mut reach = vec![false; blocks.len()];
++        let mut work = vec![0usize];
++        reach[0] = true;
++        while let Some(b) = work.pop() {
++            for s in successors(&blocks[b].1) {
++                if let Some(&i) = index.get(&s) {
++                    if !reach[i] {
++                        reach[i] = true;
++                        work.push(i);
++                    }
++                }
++            }
++        }
++        if reach.iter().any(|r| !r) {
++            changed = true;
++        }
++        let blocks: Vec<(String, Vec<String>)> =
++            blocks.into_iter().zip(reach).filter(|(_, r)| *r).map(|(b, _)| b).collect();
++        let mut preds: HashMap<String, HashSet<String>> = HashMap::new();
++        for (name, lines) in &blocks {
++            for s in successors(lines) {
++                preds.entry(s).or_default().insert(name.clone());
++            }
++        }
++        // a phi names the entry block by its implicit number, which has no label line: any name that is not a
++        // labelled block is the entry block
++        let entry = blocks[0].0.clone();
++        let labelled: HashSet<String> = blocks.iter().skip(1).map(|b| b.0.clone()).collect();
++        let mut next = Vec::with_capacity(body.len());
++        for (name, lines) in blocks {
++            let mut keep = preds.get(&name).cloned().unwrap_or_default();
++            if keep.contains(&entry) {
++                for line in &lines {
++                    if line.contains(" = phi ") {
++                        for (s, e) in local_tokens(strip_comment(line)) {
++                            let tok = &strip_comment(line)[s..e];
++                            if !labelled.contains(tok) {
++                                keep.insert(tok.to_string());
++                            }
++                        }
++                    }
++                }
++            }
++            for line in lines {
++                if let Some(pruned) = prune_phi(&line, &keep) {
++                    changed = true;
++                    next.push(pruned);
++                } else {
++                    next.push(line);
++                }
++            }
++        }
++        body = next;
++
++        // 3. pure instructions without a use
++        let mut uses: HashMap<String, usize> = HashMap::new();
++        for line in &body {
++            let code = strip_comment(line);
++            let def = assignment(code).map(|(n, _)| n.to_string());
++            for (s, e) in local_tokens(code) {
++                let tok = &code[s..e];
++                if def.as_deref() == Some(tok) && code.trim_start().starts_with(tok) {
++                    continue;
++                }
++                *uses.entry(tok.to_string()).or_default() += 1;
++            }
++        }
++        let before = body.len();
++        body.retain(|line| match assignment(line) {
++            Some((name, rest)) => {
++                let op = rest.split(' ').next().unwrap_or("");
++                !(PURE.contains(&op) && uses.get(name).copied().unwrap_or(0) == 0)
++            }
++            None => true,
++        });
++        if body.len() != before {
++            changed = true;
++        }
++        if !changed {
++            break;
++        }
++        any = true;
++    }
++    (body, any)
++}
++
++
++/// (size, align) of an LLVM type in AIR's data layout, for the scalar/vector/pointer/struct/array types Apple GL's
++/// templates use; None for anything else.
++fn type_size_align(ty: &str) -> Option<(u64, u64)> {
++    let ty = ty.trim();
++    if ty.starts_with("ptr") {
++        return Some((8, 8));
++    }
++    match ty {
++        "i8" => return Some((1, 1)),
++        "i16" | "half" => return Some((2, 2)),
++        "i32" | "float" => return Some((4, 4)),
++        "i64" | "double" => return Some((8, 8)),
++        _ => {}
++    }
++    // a vector `<N x T>`, but not a packed struct `<{...}>` (handled below)
++    if let Some(inner) = ty.strip_prefix('<').and_then(|t| t.strip_suffix('>')).filter(|_| !ty.starts_with("<{")) {
++        let (n, elem) = inner.split_once(" x ")?;
++        let n: u64 = n.trim().parse().ok()?;
++        let (es, _) = type_size_align(elem)?;
++        let bytes = n * es;
++        let size = bytes.next_power_of_two();
++        return Some((size, size));
++    }
++    if let Some(inner) = ty.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
++        let (n, elem) = inner.split_once(" x ")?;
++        let n: u64 = n.trim().parse().ok()?;
++        let (es, ea) = type_size_align(elem)?;
++        return Some((n * es, ea));
++    }
++    let (packed, inner) = if let Some(i) = ty.strip_prefix("<{").and_then(|t| t.strip_suffix("}>")) {
++        (true, i)
++    } else {
++        (false, ty.strip_prefix('{').and_then(|t| t.strip_suffix('}'))?)
++    };
++    let mut off = 0u64;
++    let mut align = 1u64;
++    for m in split_top(inner) {
++        let (ms, ma) = type_size_align(&m)?;
++        let ma = if packed { 1 } else { ma };
++        off = off.div_ceil(ma) * ma + ms;
++        align = align.max(ma);
++    }
++    Some((off.div_ceil(align) * align, align))
++}
++
++/// Member index of a literal (non-packed) struct that starts at byte `offset`.
++fn member_at(ty: &str, offset: u64) -> Option<usize> {
++    let inner = ty.trim().strip_prefix('{')?.strip_suffix('}')?;
++    let mut off = 0u64;
++    for (i, m) in split_top(inner).iter().enumerate() {
++        let (ms, ma) = type_size_align(m)?;
++        off = off.div_ceil(ma) * ma;
++        if off == offset {
++            return Some(i);
++        }
++        off += ms;
++    }
++    None
++}
++
++/// `define ... @name(params) ...` -> (name, parameter names)
++fn signature(line: &str) -> Option<(String, Vec<String>)> {
++    let at = line.find(" @")? + 2;
++    let open = at + line[at..].find('(')?;
++    let name = line[at..open].trim_matches('"').to_string();
++    let (a, b) = paren_span(line, open)?;
++    Some((name, split_top(&line[a..b]).iter().map(|p| last_word(p).to_string()).collect()))
++}
++
++/// Rewrite constant i8 GEPs on pointer parameters into typed member GEPs (see the module doc).
++fn type_byte_geps(lines: Vec<String>) -> (Vec<String>, bool) {
++    // functions: (start line of define, end line, name, params)
++    let mut funcs: Vec<(usize, usize, String, Vec<String>)> = Vec::new();
++    let mut open: Option<(usize, String, Vec<String>)> = None;
++    for (i, l) in lines.iter().enumerate() {
++        if l.starts_with("define ") {
++            if let Some((name, params)) = signature(l) {
++                open = Some((i, name, params));
++            }
++        } else if l == "}" {
++            if let Some((s, name, params)) = open.take() {
++                funcs.push((s, i, name, params));
++            }
++        }
++    }
++    // alloca types and bitcast sources, per function
++    let mut alloca_of: Vec<HashMap<String, String>> = Vec::new();
++    for (s, e, _, _) in &funcs {
++        let mut allocas: HashMap<String, String> = HashMap::new();
++        let mut casts: HashMap<String, String> = HashMap::new();
++        for l in &lines[*s + 1..*e] {
++            let Some((name, rest)) = assignment(l) else { continue };
++            if let Some(t) = rest.strip_prefix("alloca ") {
++                let ty = t.rsplit_once(", align").map_or(t, |(a, _)| a);
++                allocas.insert(name.to_string(), ty.trim().to_string());
++            } else if let Some(t) = rest.strip_prefix("bitcast ptr ") {
++                if let Some((src, _)) = t.split_once(" to ") {
++                    casts.insert(name.to_string(), src.trim().to_string());
++                }
++            }
++        }
++        for (k, v) in casts {
++            if let Some(ty) = allocas.get(&v).cloned() {
++                allocas.insert(k, ty);
++            }
++        }
++        alloca_of.push(allocas);
++    }
++    // the struct each pointer parameter receives from every caller
++    let mut param_ty: HashMap<(String, usize), Option<String>> = HashMap::new();
++    for (fi, (s, e, _, _)) in funcs.iter().enumerate() {
++        for l in &lines[*s + 1..*e] {
++            let t = strip_comment(l);
++            let Some(c) = t.find("call ") else { continue };
++            let Some(at) = t[c..].find(" @").map(|x| x + c + 2) else { continue };
++            let Some(po) = t[at..].find('(').map(|x| x + at) else { continue };
++            let callee = t[at..po].trim_matches('"').to_string();
++            let Some((a, b)) = paren_span(t, po) else { continue };
++            for (k, arg) in split_top(&t[a..b]).iter().enumerate() {
++                if !arg.starts_with("ptr ") || arg.starts_with("ptr addrspace") {
++                    continue;
++                }
++                let ty = alloca_of[fi].get(last_word(arg)).cloned();
++                let slot = param_ty.entry((callee.clone(), k)).or_insert(ty.clone());
++                if *slot != ty {
++                    *slot = None;
++                }
++            }
++        }
++    }
++    let mut out = lines.clone();
++    let mut changed = false;
++    for (s, e, name, params) in &funcs {
++        for i in *s + 1..*e {
++            let l = &lines[i];
++            let Some((dst, rest)) = assignment(l) else { continue };
++            let Some(r) = rest.strip_prefix("getelementptr inbounds i8, ptr ").or_else(|| rest.strip_prefix("getelementptr i8, ptr ")) else { continue };
++            let Some((base, off)) = r.split_once(", i64 ") else { continue };
++            let Some(pi) = params.iter().position(|p| p == base.trim()) else { continue };
++            let Some(Some(ty)) = param_ty.get(&(name.clone(), pi)) else { continue };
++            let Ok(off) = strip_comment(off).trim().parse::<u64>() else { continue };
++            let Some(m) = member_at(ty, off) else { continue };
++            let indent = &l[..l.len() - l.trim_start().len()];
++            out[i] = format!("{indent}{dst} = getelementptr inbounds {ty}, ptr {}, i32 0, i32 {m}", base.trim());
++            changed = true;
++        }
++    }
++    (out, changed)
++}
++
++
++/// Apple's tessellation-control template writes its control points and tessellation factors to device buffers for
++/// every thread of the last threadgroup, including the padding patches past the draw (5160 vertices = 1720 patches in
++/// threadgroups of 10). Metal on Mac GPUs drops those out-of-range stores; nullmoth runs compute pipelines without
++/// bounds checks, and the channel faults (MMU FAULT_PTE). After the template's last barrier, a thread whose patch is
++/// past `grid_size.x / CPIn` (or whose instance is past `grid_size.y`) now branches to the return block.
++fn guard_template_writes(lines: Vec<String>, consts: &HashMap<String, i64>) -> (Vec<String>, bool) {
++    let (Some(cp_in), Some(cp_out)) = (consts.get("gld.CPIn"), consts.get("gld.CPOut")) else { return (lines, false) };
++    if *cp_in <= 0 || *cp_out <= 0 {
++        return (lines, false);
++    }
++    let Some(start) = lines.iter().position(|l| l.starts_with("define ") && l.contains("@gld_air.kernel_cs_main_template(")) else {
++        return (lines, false);
++    };
++    let Some(end) = lines[start..].iter().position(|l| l == "}").map(|e| e + start) else { return (lines, false) };
++    let def = &lines[start];
++    let Some(open) = def.find("@gld_air.kernel_cs_main_template(").map(|a| a + "@gld_air.kernel_cs_main_template".len()) else {
++        return (lines, false);
++    };
++    let Some((a, b)) = paren_span(def, open) else { return (lines, false) };
++    let params = split_top(&def[a..b]);
++    if params.len() < 5 || !params[2].starts_with("<2 x i32>") || !params[4].starts_with("<2 x i32>") {
++        return (lines, false);
++    }
++    let (grid, pos) = (last_word(&params[2]).to_string(), last_word(&params[4]).to_string());
++    let Some(cs) = (start..end).find(|&i| lines[i].contains("call void @gld_air.user_cs_main(")) else { return (lines, false) };
++    let Some(barrier) = (cs + 1..end).find(|&i| lines[i].contains("call void @air.wg.barrier(")) else { return (lines, false) };
++    if (barrier + 1..end).any(|i| lines[i].contains("@air.wg.barrier(")) {
++        return (lines, false);
++    }
++    // the block holding the barrier, and a block that only returns
++    let Some(here) = (start + 1..=barrier).rev().find_map(|i| label_of(&lines[i])) else { return (lines, false) };
++    let mut ret_block = None;
++    let mut i = start + 1;
++    while i < end {
++        if let Some(label) = label_of(&lines[i]) {
++            let body: Vec<&String> = lines[i + 1..end].iter().take_while(|l| label_of(l).is_none()).filter(|l| !l.trim().is_empty()).collect();
++            if body.len() == 1 && body[0].trim() == "ret void" {
++                ret_block = Some(label);
++                break;
++            }
++        }
++        i += 1;
++    }
++    let Some(ret_block) = ret_block else { return (lines, false) };
++    let mut out: Vec<String> = lines[..=barrier].to_vec();
++    out.extend([
++        format!("  %gldGuardTx = extractelement <2 x i32> {pos}, i64 0"),
++        format!("  %gldGuardTy = extractelement <2 x i32> {pos}, i64 1"),
++        format!("  %gldGuardGx = extractelement <2 x i32> {grid}, i64 0"),
++        format!("  %gldGuardGy = extractelement <2 x i32> {grid}, i64 1"),
++        format!("  %gldGuardPatch = udiv i32 %gldGuardTx, {cp_out}"),
++        format!("  %gldGuardPatches = udiv i32 %gldGuardGx, {cp_in}"),
++        "  %gldGuardOkX = icmp ult i32 %gldGuardPatch, %gldGuardPatches".to_string(),
++        "  %gldGuardOkY = icmp ult i32 %gldGuardTy, %gldGuardGy".to_string(),
++        "  %gldGuardOk = and i1 %gldGuardOkX, %gldGuardOkY".to_string(),
++        format!("  br i1 %gldGuardOk, label %gldGuardWrite, label {ret_block}"),
++        String::new(),
++        "gldGuardWrite:".to_string(),
++    ]);
++    // the rest of the split block now ends in gldGuardWrite: phis that named it as a predecessor name that
++    let from = format!(", {here} ]");
++    for l in &lines[barrier + 1..] {
++        if l.contains(" = phi ") && l.contains(&from) {
++            out.push(l.replace(&from, ", %gldGuardWrite ]"));
++        } else {
++            out.push(l.clone());
++        }
++    }
++    (out, true)
++}
++
++
++/// Apple's template hands its threadgroup control-point array to two tiny helpers
++/// (`gld.write_controlVertexOut_device`, `gld.write_controlPatchOut_device`) that copy it to the device buffer. The
++/// native emitter resolves that threadgroup argument of a nested raw helper to a null-initialized private scratch
++/// array, so the helper copies zeros: every control point the tessellator gets is 0 and nothing (gltess) or a flat,
++/// untextured surface (Heaven) is drawn. Their bodies are one block, so they are inlined here at each call; the
++/// template's own accesses to the same arrays translate correctly.
++fn inline_gld_write_helpers(lines: Vec<String>) -> (Vec<String>, bool) {
++    const HELPERS: &[&str] = &["gld.write_controlVertexOut_device", "gld.write_controlPatchOut_device"];
++    let mut out = lines;
++    let mut changed = false;
++    for (h, helper) in HELPERS.iter().enumerate() {
++        // the helper: parameters and its single block, without the label and the `ret void`
++        let Some(start) = out.iter().position(|l| l.starts_with("define ") && l.contains(&format!("@{helper}("))) else { continue };
++        let Some((_, params)) = signature(&out[start]) else { continue };
++        let Some(end) = out[start..].iter().position(|l| l == "}").map(|e| e + start) else { continue };
++        let mut body = Vec::new();
++        let mut simple = true;
++        for l in &out[start + 1..end] {
++            let t = strip_comment(l).trim();
++            if t.is_empty() || (label_of(l).is_some() && body.is_empty()) {
++                continue;
++            }
++            if t == "ret void" {
++                continue;
++            }
++            if label_of(l).is_some() || t.starts_with("br ") || t.starts_with("ret ") || t.starts_with("switch ") || t.contains(" phi ") {
++                simple = false;
++                break;
++            }
++            body.push(l.clone());
++        }
++        if !simple {
++            continue;
++        }
++        let mut next = Vec::with_capacity(out.len());
++        let mut n = 0usize;
++        for (i, l) in out.iter().enumerate() {
++            let t = strip_comment(l);
++            let is_call = i < start || i > end;
++            let at = t.find(&format!("call void @{helper}("));
++            match (is_call, at) {
++                (true, Some(at)) => {
++                    let open = at + format!("call void @{helper}").len();
++                    let Some((a, b)) = paren_span(t, open) else { next.push(l.clone()); continue };
++                    let args: Vec<String> = split_top(&t[a..b]).iter().map(|x| last_word(x).to_string()).collect();
++                    if args.len() != params.len() {
++                        next.push(l.clone());
++                        continue;
++                    }
++                    n += 1;
++                    let mut subst: HashMap<String, String> = params.iter().cloned().zip(args).collect();
++                    for bl in &body {
++                        for (s, e) in local_tokens(bl) {
++                            let tok = &bl[s..e];
++                            if !subst.contains_key(tok) {
++                                subst.insert(tok.to_string(), format!("%gldInl{h}x{n}_{}", tok.trim_start_matches('%').trim_matches('"')));
++                            }
++                        }
++                    }
++                    for bl in &body {
++                        next.push(crate::gl_units::replace_locals(bl, &subst));
++                    }
++                    changed = true;
++                }
++                _ => next.push(l.clone()),
++            }
++        }
++        out = next;
++    }
++    (out, changed)
++}
++
++/// Byte offset of member `k` of a literal struct type (packed `<{...}>` or not), and the member's type.
++fn member_offset(ty: &str, k: usize) -> Option<(u64, String)> {
++    let ty = ty.trim();
++    let (packed, inner) = if let Some(i) = ty.strip_prefix("<{").and_then(|t| t.strip_suffix("}>")) {
++        (true, i)
++    } else {
++        (false, ty.strip_prefix('{').and_then(|t| t.strip_suffix('}'))?)
++    };
++    let mut off = 0u64;
++    for (i, m) in split_top(inner).into_iter().enumerate() {
++        let (ms, ma) = type_size_align(&m)?;
++        let ma = if packed { 1 } else { ma };
++        off = off.div_ceil(ma) * ma;
++        if i == k {
++            return Some((off, m));
++        }
++        off += ms;
++    }
++    None
++}
++
++/// Apple's GLSL compiler lays a tessellation stage's control points out as PACKED structs (`<{ <2 x float>, <4 x float> }>`:
++/// the vec4 at byte 8, 24 bytes per point), both in the device buffer the post-tessellation vertex stage reads and in the
++/// threadgroup arrays. The translator's type parser reads `<{...}>` as an ordinary struct, so a typed GEP over one puts
++/// the vec4 at byte 16 (and the threadgroup member arrays at their aligned offsets): the kernel writes each control
++/// point's color 8 bytes late, over the next point, and the patch reads it from the wrong place. Typed GEPs over a type
++/// that contains a packed struct, on device (1) and threadgroup (3) pointers, become byte GEPs at LLVM's offsets.
++/// Only in modules with Apple's control-point write helpers (tessellation kernels).
++fn flatten_packed_geps(lines: Vec<String>) -> (Vec<String>, bool) {
++    if !lines.iter().any(|l| l.contains("@gld.write_controlVertexOut_device(")) {
++        return (lines, false);
++    }
++    let mut out = Vec::with_capacity(lines.len());
++    let mut changed = false;
++    let mut n = 0usize;
++    for l in lines {
++        let rewritten = (|| -> Option<Vec<String>> {
++            let t = strip_comment(&l);
++            let (lhs, rest) = assignment(t)?;
++            let rest = rest.strip_prefix("getelementptr ")?;
++            let rest = rest.strip_prefix("inbounds ").unwrap_or(rest);
++            if !rest.starts_with("<{") && !rest.starts_with('[') && !rest.starts_with('{') {
++                return None;
++            }
++            let parts = split_top(rest);
++            if parts.len() < 3 || !parts[0].contains("<{") {
++                return None;
++            }
++            let base_ty = parts[1].rsplit_once(' ').map(|(a, _)| a.trim())?;
++            if base_ty != "ptr addrspace(1)" && base_ty != "ptr addrspace(3)" {
++                return None;
++            }
++            let base = last_word(&parts[1]).to_string();
++            let indent = &l[..l.len() - l.trim_start().len()];
++            let mut cur = parts[0].clone();
++            let mut constant: i64 = 0;
++            let mut terms: Vec<(String, String, u64)> = Vec::new(); // (index type, value, scale)
++            for (j, idx) in parts[2..].iter().enumerate() {
++                let (ity, val) = idx.trim().split_once(' ')?;
++                let (ity, val) = (ity.trim(), val.trim());
++                if ity != "i32" && ity != "i64" {
++                    return None;
++                }
++                let lit = literal(val);
++                let scale = if j == 0 {
++                    type_size_align(&cur)?.0
++                } else if cur.trim().starts_with("<{") || cur.trim().starts_with('{') {
++                    let k = usize::try_from(lit?).ok()?;
++                    let (off, member) = member_offset(&cur, k)?;
++                    constant += off as i64;
++                    cur = member;
++                    continue;
++                } else {
++                    let inner = cur.trim().strip_prefix('[').and_then(|t| t.strip_suffix(']'))
++                        .or_else(|| cur.trim().strip_prefix('<').and_then(|t| t.strip_suffix('>')))?;
++                    let (_, elem) = inner.split_once(" x ")?;
++                    cur = elem.trim().to_string();
++                    type_size_align(&cur)?.0
++                };
++                match lit {
++                    Some(v) => constant += v * scale as i64,
++                    None if val.starts_with('%') => terms.push((ity.to_string(), val.to_string(), scale)),
++                    None => return None,
++                }
++            }
++            n += 1;
++            let mut lines = Vec::new();
++            let mut acc: Option<String> = None;
++            for (k, (ity, val, scale)) in terms.iter().enumerate() {
++                let wide = if ity == "i32" {
++                    let x = format!("%gldPk{n}x{k}");
++                    lines.push(format!("{indent}{x} = sext i32 {val} to i64"));
++                    x
++                } else {
++                    val.clone()
++                };
++                let m = format!("%gldPk{n}m{k}");
++                lines.push(format!("{indent}{m} = mul i64 {wide}, {scale}"));
++                acc = Some(match acc {
++                    None => m,
++                    Some(a) => {
++                        let s = format!("%gldPk{n}s{k}");
++                        lines.push(format!("{indent}{s} = add i64 {a}, {m}"));
++                        s
++                    }
++                });
++            }
++            let total = match (acc, constant) {
++                (None, c) => c.to_string(),
++                (Some(a), 0) => a,
++                (Some(a), c) => {
++                    let s = format!("%gldPk{n}c");
++                    lines.push(format!("{indent}{s} = add i64 {a}, {c}"));
++                    s
++                }
++            };
++            lines.push(format!("{indent}{lhs} = getelementptr inbounds i8, {base_ty} {base}, i64 {total}"));
++            Some(lines)
++        })();
++        match rewritten {
++            Some(new) => {
++                out.extend(new);
++                changed = true;
++            }
++            None => out.push(l),
++        }
++    }
++    (out, changed)
++}
++
++/// The module with Apple GL's `@gld.*` constants folded as described above, or None when it has none to fold.
++pub fn fold(ll: &str) -> Option<String> {
++    let lines: Vec<&str> = ll.lines().collect();
++    let consts = gld_constants(&lines);
++    if consts.is_empty() || !ll.contains("load i32, ptr addrspace(2) @gld.") {
++        return None;
++    }
++    let mut out: Vec<String> = Vec::with_capacity(lines.len());
++    let mut body: Option<Vec<String>> = None;
++    let mut changed = false;
++    for line in lines {
++        match body.as_mut() {
++            None => {
++                out.push(line.to_string());
++                if line.starts_with("define ") && line.trim_end().ends_with('{') {
++                    body = Some(Vec::new());
++                }
++            }
++            Some(b) => {
++                if line == "}" {
++                    let (folded, any) = fold_function(std::mem::take(b), &consts);
++                    changed |= any;
++                    out.extend(folded);
++                    out.push(line.to_string());
++                    body = None;
++                } else {
++                    b.push(line.to_string());
++                }
++            }
++        }
++    }
++    let (out, inlined) = inline_gld_write_helpers(out);
++    changed |= inlined;
++    let (out, flattened) = flatten_packed_geps(out);
++    changed |= flattened;
++    let (out, typed) = type_byte_geps(out);
++    changed |= typed;
++    let (out, guarded) = guard_template_writes(out, &consts);
++    changed |= guarded;
++    changed.then(|| {
++        let mut s = out.join("\n");
++        s.push('\n');
++        s
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn folds_offsets_and_dead_branches() {
++        let ll = "@gld.Off = local_unnamed_addr addrspace(2) constant i32 -1, align 4\n\
++define void @f(ptr %0) {\n\
++  %2 = load i32, ptr addrspace(2) @gld.Off, align 4\n\
++  %3 = icmp eq i32 %2, -1\n\
++  %4 = zext i32 %2 to i64\n\
++  %5 = getelementptr inbounds i8, ptr %0, i64 %4\n\
++  br i1 %3, label %7, label %6\n\
++\n\
++6:                                                ; preds = %1\n\
++  store i32 1, ptr %5, align 4\n\
++  br label %7\n\
++\n\
++7:                                                ; preds = %6, %1\n\
++  %8 = phi i32 [ 0, %6 ], [ 1, %1 ]\n\
++  store i32 %8, ptr %0, align 4\n\
++  ret void\n\
++}\n";
++        let out = fold(ll).expect("folds");
++        assert!(!out.contains("@gld.Off, align"), "{out}");
++        assert!(!out.contains("4294967295"), "{out}");
++        assert!(!out.contains("\n6:"), "{out}");
++        assert!(out.contains("store i32 1, ptr %0"), "{out}");
++    }
++}
+diff --git a/wrapper/src/gl_units.rs b/wrapper/src/gl_units.rs
+new file mode 100644
+index 0000000..3f0da30
+--- /dev/null
++++ b/wrapper/src/gl_units.rs
+@@ -0,0 +1,525 @@
++//! Apple OpenGL's texture-unit switches, specialized away.
++//!
++//! Apple's GLSL compiler passes a `sampler2D` argument of a GLSL function as the texture UNIT NUMBER, through a stack
++//! slot, and the helper picks the texture and the sampler with a switch over every unit the shader binds:
++//!
++//! ```text
++//! caller:   store i32 27, ptr %39
++//!           call void @"#texture2DDeferredNorm@sampler2D@vec2"(..., ptr %39, ..., ptr addrspace(1) %4, i32 0, ...)
++//! helper:   %38 = load i32, ptr %2, align 4
++//!           switch i32 %38, label %afterSwitch [ i32 22, label %case  i32 28, label %case1 ... ]
++//!   case:   br label %afterSwitch                      (one empty block per unit)
++//!   afterSwitch:
++//!           %40 = phi ptr addrspace(1) [ %4, %block ], [ %6, %case ], ...      the texture
++//!           %41 = phi ptr addrspace(2) [ %24, %block ], [ %25, %case ], ...    the sampler
++//!           ... @air.sample_texture_2d(ptr addrspace(1) %40, ptr addrspace(2) %41, ...)
++//! ```
++//!
++//! The translator needs the exact sampler of every sample call (Vulkan has no run-time choice between sampler
++//! states here), and a phi over ten of them is refused ("sampler operand is a pointer whose exact sampler state was
++//! not recovered"). OpenGL then draws the whole frame in software (Unigine Heaven: ~20 s per frame).
++//!
++//! The unit is a constant at every call site, so the choice is made here, in the text: each call whose unit slots hold
++//! constants calls a copy of the helper made for those units, in which each such switch is a branch to the merge
++//! block, the case blocks are gone, and each merge phi is replaced by the value of the chosen arm. A helper that hands
++//! its unit pointer to another helper passes the same constants down. Anything that does not have exactly this shape
++//! is left alone; this runs only as a retry after the module has already been refused, so a module that translates as
++//! written never changes.
++
++use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
++
++pub(crate) fn is_ident_char(c: char) -> bool {
++    c.is_ascii_alphanumeric() || matches!(c, '$' | '.' | '_' | '-')
++}
++
++/// `%name` tokens in `s`, with their byte ranges.
++pub(crate) fn local_tokens(s: &str) -> Vec<(usize, usize)> {
++    let b = s.as_bytes();
++    let mut out = Vec::new();
++    let mut i = 0;
++    while i < b.len() {
++        if b[i] == b'%' {
++            let start = i;
++            i += 1;
++            if i < b.len() && b[i] == b'"' {
++                // quoted local: %"..."
++                i += 1;
++                while i < b.len() && b[i] != b'"' {
++                    i += 1;
++                }
++                i += 1;
++            } else {
++                while i < b.len() && is_ident_char(b[i] as char) {
++                    i += 1;
++                }
++            }
++            if i > start + 1 {
++                out.push((start, i));
++            }
++        } else {
++            i += 1;
++        }
++    }
++    out
++}
++
++pub(crate) fn replace_locals(line: &str, subst: &HashMap<String, String>) -> String {
++    if subst.is_empty() {
++        return line.to_string();
++    }
++    let mut out = String::with_capacity(line.len());
++    let mut last = 0;
++    for (a, b) in local_tokens(line) {
++        if let Some(v) = subst.get(&line[a..b]) {
++            out.push_str(&line[last..a]);
++            out.push_str(v);
++            last = b;
++        }
++    }
++    out.push_str(&line[last..]);
++    out
++}
++
++fn uses_local(line: &str, name: &str) -> bool {
++    local_tokens(line).into_iter().any(|(a, b)| &line[a..b] == name)
++}
++
++/// Splits a parenthesized argument/parameter list at top-level commas.
++pub(crate) fn split_top(s: &str) -> Vec<String> {
++    let mut out = Vec::new();
++    let mut depth = 0i32;
++    let mut cur = String::new();
++    for c in s.chars() {
++        match c {
++            '(' | '[' | '{' | '<' => depth += 1,
++            ')' | ']' | '}' | '>' => depth -= 1,
++            _ => {}
++        }
++        if c == ',' && depth == 0 {
++            out.push(cur.trim().to_string());
++            cur.clear();
++        } else {
++            cur.push(c);
++        }
++    }
++    if !cur.trim().is_empty() {
++        out.push(cur.trim().to_string());
++    }
++    out
++}
++
++/// The `(...)` span that follows `open` (the index of the opening parenthesis).
++pub(crate) fn paren_span(s: &str, open: usize) -> Option<(usize, usize)> {
++    let mut depth = 0i32;
++    for (i, c) in s[open..].char_indices() {
++        match c {
++            '(' => depth += 1,
++            ')' => {
++                depth -= 1;
++                if depth == 0 {
++                    return Some((open + 1, open + i));
++                }
++            }
++            _ => {}
++        }
++    }
++    None
++}
++
++pub(crate) fn last_word(s: &str) -> &str {
++    s.rsplit(char::is_whitespace).next().unwrap_or("")
++}
++
++fn block_label(line: &str) -> Option<String> {
++    let t = line.trim_end();
++    if t.starts_with(' ') || t.starts_with('\t') || t.is_empty() || t.starts_with(';') {
++        return None;
++    }
++    let colon = t.find(':')?;
++    let name = &t[..colon];
++    if name.is_empty() || !name.chars().all(is_ident_char) {
++        return None;
++    }
++    let rest = t[colon + 1..].trim_start();
++    (rest.is_empty() || rest.starts_with(';')).then(|| name.to_string())
++}
++
++struct Func {
++    /// the `@"..."` or `@name` token
++    name: String,
++    /// parameter local names (`%0`, `%1`, ...), positionally
++    params: Vec<String>,
++    /// line indices of `define` and of the closing `}`
++    start: usize,
++    end: usize,
++}
++
++fn functions(lines: &[&str]) -> Vec<Func> {
++    let mut out = Vec::new();
++    let mut i = 0;
++    while i < lines.len() {
++        let l = lines[i];
++        if l.starts_with("define ") {
++            let Some(at) = l.find('@') else {
++                i += 1;
++                continue;
++            };
++            let name_end = if l[at + 1..].starts_with('"') {
++                at + 2 + l[at + 2..].find('"').unwrap_or(0) + 1
++            } else {
++                at + 1 + l[at + 1..].find('(').unwrap_or(0)
++            };
++            let name = l[at..name_end].to_string();
++            let params = paren_span(l, name_end)
++                .map(|(a, b)| split_top(&l[a..b]).iter().map(|p| last_word(p).to_string()).collect())
++                .unwrap_or_default();
++            let mut j = i + 1;
++            while j < lines.len() && lines[j].trim_end() != "}" {
++                j += 1;
++            }
++            out.push(Func { name, params, start: i, end: j });
++            i = j + 1;
++        } else {
++            i += 1;
++        }
++    }
++    out
++}
++
++/// One `load i32 <- param; switch` site inside a function body (indices are body line indices).
++struct UnitSwitch {
++    param: usize,
++    load_value: String,
++    switch_line: usize,
++    switch_end: usize,
++    default: String,
++    cases: Vec<(i64, String)>,
++}
++
++fn parse_switch(body: &[String], at: usize) -> Option<(String, String, Vec<(i64, String)>, usize)> {
++    let l = body[at].trim();
++    let rest = l.strip_prefix("switch i32 ")?;
++    let (value, rest) = rest.split_once(',')?;
++    let rest = rest.trim().strip_prefix("label ")?;
++    let (default, rest) = rest.split_once(' ').unwrap_or((rest, ""));
++    let mut cases = Vec::new();
++    let mut text = rest.trim().trim_start_matches('[').to_string();
++    let mut end = at;
++    loop {
++        let done = text.contains(']');
++        let part = text.split(']').next().unwrap_or("");
++        for c in part.split("label").collect::<Vec<_>>().windows(2) {
++            // "... i32 22, " then " %case ..."
++            let k = c[0].trim().trim_end_matches(',').trim();
++            let k = k.rsplit("i32").next()?.trim().trim_end_matches(',').trim();
++            let target = c[1].trim().split_whitespace().next()?.trim_end_matches(',');
++            cases.push((k.parse().ok()?, target.to_string()));
++        }
++        if done {
++            break;
++        }
++        end += 1;
++        if end >= body.len() {
++            return None;
++        }
++        text = body[end].trim().to_string();
++    }
++    Some((value.trim().to_string(), default.trim_end_matches(',').to_string(), cases, end))
++}
++
++fn unit_switches(f: &Func, body: &[String]) -> Vec<UnitSwitch> {
++    let mut loads: HashMap<String, usize> = HashMap::new();
++    for l in body {
++        // %38 = load i32, ptr %2, align 4
++        let t = l.trim();
++        if let Some((lhs, rhs)) = t.split_once(" = load i32, ptr ") {
++            let ptr = rhs.split(',').next().unwrap_or("").trim();
++            if let Some(p) = f.params.iter().position(|q| q == ptr) {
++                loads.insert(lhs.trim().to_string(), p);
++            }
++        }
++    }
++    let mut out = Vec::new();
++    for i in 0..body.len() {
++        if !body[i].trim_start().starts_with("switch i32 ") {
++            continue;
++        }
++        let Some((value, default, cases, end)) = parse_switch(body, i) else { continue };
++        let Some(&param) = loads.get(&value) else { continue };
++        out.push(UnitSwitch { param, load_value: value, switch_line: i, switch_end: end, default, cases });
++    }
++    out
++}
++
++/// Block name -> (label line, first line after the block) in a function body.
++fn blocks(body: &[String]) -> BTreeMap<String, (usize, usize)> {
++    let mut starts: Vec<(String, usize)> = Vec::new();
++    for (i, l) in body.iter().enumerate() {
++        if let Some(n) = block_label(l) {
++            starts.push((n, i));
++        }
++    }
++    let mut out = BTreeMap::new();
++    for (k, (n, s)) in starts.iter().enumerate() {
++        let e = starts.get(k + 1).map(|x| x.1).unwrap_or(body.len());
++        out.insert(n.clone(), (*s, e));
++    }
++    out
++}
++
++/// Which block a body line belongs to.
++fn block_of(blocks: &BTreeMap<String, (usize, usize)>, line: usize) -> Option<String> {
++    blocks.iter().find(|(_, (s, e))| *s <= line && line < *e).map(|(n, _)| n.clone())
++}
++
++/// A helper is one whose unit switch merges into a block with a sampler phi.
++fn is_unit_helper(body: &[String], sw: &[UnitSwitch]) -> HashSet<usize> {
++    let bl = blocks(body);
++    let mut params = HashSet::new();
++    for s in sw {
++        let Some(&(a, e)) = bl.get(s.default.trim_start_matches('%')) else { continue };
++        if body[a..e].iter().any(|l| l.contains("= phi ptr addrspace(2)")) {
++            params.insert(s.param);
++        }
++    }
++    params
++}
++
++/// The body of `f` specialized for `units` (param index -> unit). None when a switch does not have the exact shape.
++fn specialize_body(body: &[String], sws: &[UnitSwitch], units: &BTreeMap<usize, i64>) -> Option<Vec<String>> {
++    let bl = blocks(body);
++    let mut drop: HashSet<usize> = HashSet::new();
++    let mut replace: HashMap<usize, String> = HashMap::new();
++    let mut subst: HashMap<String, String> = HashMap::new();
++    let mut relabel: HashMap<usize, String> = HashMap::new();
++    for s in sws {
++        let Some(&unit) = units.get(&s.param) else { continue };
++        let merge = s.default.trim_start_matches('%').to_string();
++        let switch_block = block_of(&bl, s.switch_line)?;
++        let chosen = s.cases.iter().find(|(k, _)| *k == unit).map(|(_, t)| t.trim_start_matches('%').to_string());
++        // every case block must be exactly `label: br label %merge`
++        for (_, t) in &s.cases {
++            let &(a, e) = bl.get(t.trim_start_matches('%'))?;
++            let inner: Vec<&String> = body[a + 1..e].iter().filter(|l| !l.trim().is_empty()).collect();
++            if inner.len() != 1 || inner[0].trim() != format!("br label %{merge}") {
++                return None;
++            }
++            for i in a..e {
++                drop.insert(i);
++            }
++        }
++        let pred = chosen.clone().unwrap_or_else(|| switch_block.clone());
++        let &(ma, me) = bl.get(&merge)?;
++        for i in ma + 1..me {
++            let t = body[i].trim();
++            let Some((lhs, rhs)) = t.split_once(" = phi ") else { continue };
++            // [ v, %blk ], [ v, %blk ] ...
++            let mut found = None;
++            for arm in rhs.split('[').skip(1) {
++                let arm = arm.split(']').next()?;
++                let (v, blk) = arm.rsplit_once(',')?;
++                if blk.trim() == format!("%{pred}") {
++                    found = Some(v.trim().to_string());
++                }
++            }
++            subst.insert(lhs.trim().to_string(), found?);
++            drop.insert(i);
++        }
++        relabel.insert(ma, format!("{merge}:"));
++        // the switch becomes a branch to the merge block (its only predecessor is now the switch block)
++        replace.insert(s.switch_line, format!("  br label %{merge}"));
++        for i in s.switch_line + 1..=s.switch_end {
++            drop.insert(i);
++        }
++        // the unit load goes when nothing else reads it
++        let other_uses = body
++            .iter()
++            .enumerate()
++            .any(|(i, l)| i != s.switch_line && !l.trim_start().starts_with(&format!("{} =", s.load_value)) && uses_local(l, &s.load_value));
++        if !other_uses {
++            if let Some(i) = body.iter().position(|l| l.trim_start().starts_with(&format!("{} = load i32", s.load_value))) {
++                drop.insert(i);
++            }
++        }
++    }
++    // resolve chains (a phi whose chosen value is another dropped phi)
++    let keys: Vec<String> = subst.keys().cloned().collect();
++    for k in keys {
++        let mut v = subst[&k].clone();
++        let mut guard = 0;
++        while let Some(n) = subst.get(&v) {
++            v = n.clone();
++            guard += 1;
++            if guard > 64 {
++                return None;
++            }
++        }
++        subst.insert(k, v);
++    }
++    let mut out = Vec::with_capacity(body.len());
++    for (i, l) in body.iter().enumerate() {
++        if drop.contains(&i) {
++            continue;
++        }
++        if let Some(r) = replace.get(&i) {
++            out.push(r.clone());
++        } else if let Some(r) = relabel.get(&i) {
++            out.push(r.clone());
++        } else {
++            out.push(replace_locals(l, &subst));
++        }
++    }
++    Some(out)
++}
++
++fn clone_name(name: &str, units: &BTreeMap<usize, i64>) -> String {
++    let tag: Vec<String> = units.iter().map(|(p, u)| format!("p{p}u{u}")).collect();
++    let base = name.trim_start_matches('@').trim_matches('"');
++    format!("@\"{base}.gl{}\"", tag.join("_"))
++}
++
++/// The constant stored into `slot` most recently before line `at` in the same block, if any.
++fn stored_constant(body: &[String], at: usize, slot: &str) -> Option<i64> {
++    for i in (0..at).rev() {
++        let l = body[i].trim();
++        if block_label(&body[i]).is_some() {
++            return None;
++        }
++        if let Some(rest) = l.strip_prefix("store i32 ") {
++            let (v, p) = rest.split_once(", ptr ")?;
++            let p = p.split(',').next().unwrap_or("").trim();
++            if p == slot {
++                return v.trim().parse().ok();
++            }
++        }
++    }
++    None
++}
++
++/// Rewrites calls in `body` to unit helpers whose unit slots are known. `own` maps this function's own unit params
++/// (by local name) to their constants (inside a specialized copy). Returns the clones it asked for.
++fn rewrite_calls(
++    body: &mut [String],
++    helpers: &HashMap<String, HashSet<usize>>,
++    own: &HashMap<String, i64>,
++) -> Vec<(String, BTreeMap<usize, i64>)> {
++    let mut wanted = Vec::new();
++    for i in 0..body.len() {
++        let l = body[i].clone();
++        let Some(ci) = l.find("call void @") else { continue };
++        let at = ci + "call void ".len();
++        let name_end = if l[at + 1..].starts_with('"') {
++            at + 2 + l[at + 2..].find('"').unwrap_or(0) + 1
++        } else {
++            at + 1 + l[at + 1..].find('(').unwrap_or(0)
++        };
++        let name = &l[at..name_end];
++        let Some(unit_params) = helpers.get(name) else { continue };
++        let Some((a, b)) = paren_span(&l, name_end) else { continue };
++        let args = split_top(&l[a..b]);
++        let mut units = BTreeMap::new();
++        for &p in unit_params {
++            let Some(arg) = args.get(p) else { break };
++            let slot = last_word(arg);
++            let c = own.get(slot).copied().or_else(|| stored_constant(body, i, slot));
++            match c {
++                Some(c) => {
++                    units.insert(p, c);
++                }
++                None => break,
++            }
++        }
++        if units.len() != unit_params.len() {
++            continue;
++        }
++        let clone = clone_name(name, &units);
++        body[i] = format!("{}{}{}", &l[..at], clone, &l[name_end..]);
++        wanted.push((name.to_string(), units));
++    }
++    wanted
++}
++
++/// The module with Apple GL's unit switches specialized, or None when nothing matched.
++pub fn specialize(ll: &str) -> Option<String> {
++    let lines: Vec<&str> = ll.lines().collect();
++    let funcs = functions(&lines);
++    let bodies: HashMap<String, Vec<String>> = funcs
++        .iter()
++        .map(|f| (f.name.clone(), lines[f.start + 1..f.end].iter().map(|s| s.to_string()).collect()))
++        .collect();
++    let mut switches: HashMap<String, Vec<UnitSwitch>> = HashMap::new();
++    let mut helpers: HashMap<String, HashSet<usize>> = HashMap::new();
++    for f in &funcs {
++        let body = &bodies[&f.name];
++        let sw = unit_switches(f, body);
++        let params = is_unit_helper(body, &sw);
++        if !params.is_empty() {
++            helpers.insert(f.name.clone(), params);
++        }
++        switches.insert(f.name.clone(), sw);
++    }
++    if helpers.is_empty() {
++        return None;
++    }
++    // rewrite every non-clone body's calls, then build the clones it asked for (clones may ask for more)
++    let mut new_bodies: HashMap<String, Vec<String>> = HashMap::new();
++    let mut queue: VecDeque<(String, BTreeMap<usize, i64>)> = VecDeque::new();
++    for f in &funcs {
++        let mut body = bodies[&f.name].clone();
++        queue.extend(rewrite_calls(&mut body, &helpers, &HashMap::new()));
++        new_bodies.insert(f.name.clone(), body);
++    }
++    let mut clones: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new(); // clone name -> (header line, body)
++    while let Some((name, units)) = queue.pop_front() {
++        let cname = clone_name(&name, &units);
++        if clones.contains_key(&cname) {
++            continue;
++        }
++        let f = funcs.iter().find(|f| f.name == name)?;
++        let mut body = specialize_body(&bodies[&name], &switches[&name], &units)?;
++        let own: HashMap<String, i64> = units.iter().filter_map(|(p, u)| Some((f.params.get(*p)?.clone(), *u))).collect();
++        queue.extend(rewrite_calls(&mut body, &helpers, &own));
++        let header = lines[f.start].replacen(&f.name, &cname, 1);
++        clones.insert(cname, (header, body));
++    }
++    if clones.is_empty() {
++        return None;
++    }
++    // emit: every original function (dropping a helper nothing calls any more), then the clones after the last one
++    let mut text = String::with_capacity(ll.len() * 2);
++    let all_bodies: Vec<&Vec<String>> = new_bodies.values().chain(clones.values().map(|(_, b)| b)).collect();
++    let still_called = |name: &str| all_bodies.iter().any(|b| b.iter().any(|l| l.contains(&format!("{name}("))));
++    let last_end = funcs.iter().map(|f| f.end).max().unwrap_or(0);
++    let mut i = 0;
++    while i < lines.len() {
++        if let Some(f) = funcs.iter().find(|f| f.start == i) {
++            if !(helpers.contains_key(&f.name) && !still_called(&f.name)) {
++                text.push_str(lines[f.start]);
++                text.push('\n');
++                for l in &new_bodies[&f.name] {
++                    text.push_str(l);
++                    text.push('\n');
++                }
++                text.push_str("}\n");
++            }
++            i = f.end + 1;
++            if f.end == last_end {
++                for (header, body) in clones.values() {
++                    text.push('\n');
++                    text.push_str(header);
++                    text.push('\n');
++                    for l in body {
++                        text.push_str(l);
++                        text.push('\n');
++                    }
++                    text.push_str("}\n");
++                }
++            }
++            continue;
++        }
++        text.push_str(lines[i]);
++        text.push('\n');
++        i += 1;
++    }
++    Some(text)
++}
+diff --git a/wrapper/src/lib.rs b/wrapper/src/lib.rs
+index 98cbde9..446256d 100644
+--- a/wrapper/src/lib.rs
++++ b/wrapper/src/lib.rs
+@@ -82,16 +82,56 @@ pub extern "C" fn nvmtl_translate_set_kernel_stage_in(words: *const u32, count:
+     if nl as usize > out.layouts.len() { return 0; }
+     for i in 0..nl as usize {
+         let Some(&[buffer_index, stride, step, rate]) = take(4) else { return 0 };
+-        let step = match step { 0 => StageInStep::Constant, 5 => StageInStep::GridX, 6 => StageInStep::GridY, _ => return 0 };
+-        out.layouts[i] = Some(StageInLayout { buffer_index, stride, step, rate: rate.max(1) });
++        // 7/8 = ThreadPositionInGrid{X,Y}Indexed: the index buffer comes from nvmtl_translate_set_kernel_stage_in_ext;
++        // a translation that reads such a layout without it is refused there.
++        let (step, indexed) = match step {
++            0 => (StageInStep::Constant, false),
++            5 => (StageInStep::GridX, false),
++            6 => (StageInStep::GridY, false),
++            7 => (StageInStep::GridX, true),
++            8 => (StageInStep::GridY, true),
++            _ => return 0,
++        };
++        out.layouts[i] = Some(StageInLayout { buffer_index, stride, step, rate: rate.max(1), indexed });
+     }
+     STAGE_IN.with(|c| c.set(out));
+     1
+ }
+ 
++// What nullmoth 2.9's plugin does not pass with the stage-in layout, set by a host that has it (libgpuprefer, around
++// newComputePipelineStateWithDescriptor: of an Apple GL kernel), for the translations on this thread until cleared:
++// words = [flags, MTLIndexType, indexBufferIndex, region buffer index (, remainder buffer index)]; flags bit 0 = index
++// buffer valid, bit 1 = the host delivers the encoder's stage-in region as 6 words (origin xyz, size xyz) at that buffer
++// index, bit 2 = it moves misaligned stage-in bindings down to 16-byte offsets and delivers the moved bytes as one word
++// per buffer index at the fifth word's index (KernelStageIn::remainder_buffer). null/0 clears. Returns 0 when refused,
++// 2 when the remainder buffer was accepted (a host must not move bindings for a translator that returns 1), else 1.
++// The plugin's own nvmtl_translate_set_kernel_stage_in(NULL, 0) does not clear this.
++type StageInExt = (Option<metal2vulkan::passes::StageInIndex>, Option<u32>, Option<u32>);
++thread_local! { static STAGE_IN_EXT: std::cell::Cell<StageInExt> = const { std::cell::Cell::new((None, None, None)) }; }
++#[no_mangle]
++pub extern "C" fn nvmtl_translate_set_kernel_stage_in_ext(words: *const u32, count: u32) -> u32 {
++    if words.is_null() || count == 0 {
++        STAGE_IN_EXT.with(|c| c.set((None, None, None)));
++        return 1;
++    }
++    if count < 4 { return 0; }
++    let w = unsafe { std::slice::from_raw_parts(words, count.min(5) as usize) };
++    if (w[0] & 1 != 0 && (w[2] >= 31 || w[1] > 1)) || (w[0] & 2 != 0 && w[3] >= 31) { return 0; }
++    if w[0] & 4 != 0 && (w.len() < 5 || w[4] >= 31 || (w[0] & 2 != 0 && w[4] == w[3])) { return 0; }
++    let index = (w[0] & 1 != 0).then_some(metal2vulkan::passes::StageInIndex { buffer_index: w[2], wide: w[1] == 1 });
++    let region = (w[0] & 2 != 0).then_some(w[3]);
++    let remainders = (w[0] & 4 != 0).then_some(w[4]);
++    STAGE_IN_EXT.with(|c| c.set((index, region, remainders)));
++    if remainders.is_some() { 2 } else { 1 }
++}
++
+ fn apply_tg(mut o: metal2vulkan::passes::TransformOptions) -> metal2vulkan::passes::TransformOptions {
+     o = apply_rsc(o);
+     o.kernel_stage_in = STAGE_IN.with(|c| c.get());
++    let (index, region, remainders) = STAGE_IN_EXT.with(|c| c.get());
++    o.kernel_stage_in.index = index;
++    o.kernel_stage_in.region_buffer = region;
++    o.kernel_stage_in.remainder_buffer = remainders;
+     // Bit 2 is an explicit guarantee from the plugin: no rate map can be created or bound.
+     o.no_rasterization_rate_maps = CAPS.load(Ordering::Relaxed) & 4 != 0;
+     // Bit 3: the plugin reserved heap slots 1..5 for typed dummies, so a null resource id may be redirected to them.
+@@ -126,10 +166,47 @@ fn translate_one(ll: &str, st: Stage) -> Result<Vec<u8>, String> {
+     metal2vulkan::with_parse_cache(|| translate_with_pointer_retry(ll, |ll| translate_one_as_written(ll, st)))
+ }
+ 
+-// Keep the same translation options on both attempts. In particular, the
+-// sampler-specialized path must retain pixel coordinates and A8 outputs.
++// Apple OpenGL passes a sampler2D argument of a GLSL function as a unit number and picks the texture and sampler with a
++// switch inside the helper; the sampler then reaches its sample call as a phi and every retry below refuses it. Only
++// after all of them have failed, the module is tried once more with each such switch specialized for the constant unit
++// its call site stores (gl_units.rs). A module that translates as written, or after the retries, never gets here.
+ fn translate_with_pointer_retry(
+     ll: &str, translate: impl Fn(&str) -> Result<Vec<u8>, String>,
++) -> Result<Vec<u8>, String> {
++    match translate_with_gl_units(ll, &translate) {
++        // Apple GL templates read their specialization from @gld.* constants (gl_fold.rs); folded only after a refusal
++        Err(e) => {
++            let Some(folded) = gl_fold::fold(ll) else { return Err(e) };
++            if let Some(path) = std::env::var_os("NVMTL_DUMP_GL_FOLD_LL") {
++                let _ = std::fs::write(path, &folded);
++            }
++            translate_with_gl_units(&folded, &translate)
++                .map_err(|e2| format!("{e}; retry with Apple GL constants folded: {e2}"))
++        }
++        ok => ok,
++    }
++}
++
++fn translate_with_gl_units(
++    ll: &str, translate: &impl Fn(&str) -> Result<Vec<u8>, String>,
++) -> Result<Vec<u8>, String> {
++    match translate_with_pointer_retry_inner(ll, translate) {
++        Err(e) if e.contains("exact sampler state was not recovered") => {
++            let Some(spec) = gl_units::specialize(ll) else { return Err(e) };
++            if let Some(path) = std::env::var_os("NVMTL_DUMP_GL_UNITS_LL") {
++                let _ = std::fs::write(path, &spec);
++            }
++            translate_with_pointer_retry_inner(&spec, translate)
++                .map_err(|e2| format!("{e}; retry with GL texture units specialized: {e2}"))
++        }
++        r => r,
++    }
++}
++
++// Keep the same translation options on both attempts. In particular, the
++// sampler-specialized path must retain pixel coordinates and A8 outputs.
++fn translate_with_pointer_retry_inner(
++    ll: &str, translate: &impl Fn(&str) -> Result<Vec<u8>, String>,
+ ) -> Result<Vec<u8>, String> {
+     match translate(ll) {
+         Ok(v) => Ok(v),
+@@ -718,6 +795,8 @@ pub extern "C" fn nvmtl_reflect_fc(
+ }
+ 
+ mod buffer_addresses;
++mod gl_units;
++mod gl_fold;
+ mod wide_loads;
+ mod align_guard;
+ mod table_ubo;

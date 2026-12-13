@@ -1,0 +1,14 @@
+# build outputs and local upstream checkouts (also when they are symlinks)
+/build
+/ref
+/ext
+/re
+/p15
+# generated from your own card's VBIOS + NVIDIA firmware: never commit
+/tools/nvboot/nvfw_blobs.h
+*.o
+*.dSYM/
+*.kext/
+.DS_Store
+__pycache__/
+*.pyc

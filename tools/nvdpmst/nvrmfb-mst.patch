@@ -1,0 +1,309 @@
+--- ref/nullmoth-nvidia-macos-driver/kexts/NVRMFB/fb/nvrm-fb.cpp	2026-11-12 08:45:18
++++ build/nvdpmst-src/kexts/NVRMFB/fb/nvrm-fb.cpp	2026-11-13 18:09:09
+@@ -218,6 +218,127 @@
+     }
+     vfs_context_rele(ctx);
+     return ok;
++}
++// P15 change (tools/nvdpmst): DisplayPort MST displays (a monitor behind a dock's MST hub).
++// NVKMS's getDisplays lists only the displays the VBIOS describes, one per connector. A monitor behind an MST hub is a
++// DYNAMIC display: NVKMS creates its handle when the hub reports the sink and names it only in the
++// NVKMS_EVENT_TYPE_DYNAMIC_DPY_CONNECTED event (nvidia-drm on Linux makes a connector for it from that event). The stock
++// 2.9 driver logged the event and then scanned getDisplays again, where the handle never appears, so a monitor on the
++// Lenovo USB-C dock stayed dark. The handles announced by the event are remembered here and added to every display scan.
++// Written from the NVKMS event thread, read from the hot-plug thread: slots are reserved atomically and never removed
++// (NVKMS reuses a dynamic display's handle when the same sink returns).
++static const SInt32 kNvrmDynDpyMax = 8;
++static NvKmsKapiDisplay gDynDpy[kNvrmDynDpyMax];
++static volatile SInt32 gNDynDpy = 0;
++static UInt8 gDynDpyState[kNvrmDynDpyMax];   // last state logged per slot, so a 5 s poll does not repeat itself
++static SInt32 nvrmDynDpyCount() { SInt32 n = OSAddAtomic(0, &gNDynDpy); return n > kNvrmDynDpyMax ? kNvrmDynDpyMax : n; }
++static int nvrmDynDpySlot(NvKmsKapiDisplay h)
++{
++    const SInt32 n = nvrmDynDpyCount();
++    for (SInt32 i = 0; i < n; i++) if (h && gDynDpy[i] == h) return (int)i;
++    return -1;
++}
++static bool nvrmDynDpyNote(NvKmsKapiDisplay h)   // true when the handle is new
++{
++    if (!h || nvrmDynDpySlot(h) >= 0) return false;
++    const SInt32 slot = OSIncrementAtomic(&gNDynDpy);   // the value before the increment
++    if (slot >= kNvrmDynDpyMax) { OSDecrementAtomic(&gNDynDpy); return false; }
++    gDynDpy[slot] = h;
++    return true;
++}
++// Add the remembered dynamic displays to a getDisplays result; returns the new count.
++static NvU32 nvrmDynDpyAppend(NvKmsKapiDisplay *handles, NvU32 n, NvU32 cap)
++{
++    const SInt32 nd = nvrmDynDpyCount();
++    for (SInt32 i = 0; i < nd; i++) {
++        const NvKmsKapiDisplay h = gDynDpy[i];
++        if (!h) continue;
++        bool have = false;
++        for (NvU32 k = 0; k < n; k++) if (handles[k] == h) { have = true; break; }
++        if (!have && n < cap) handles[n++] = h;
++    }
++    return n;
++}
++// One line per state change of a dynamic display that is not (yet) usable: 1 query failed, 2 not connected, 3 no static info
++static void nvrmDynDpyLog(NvKmsKapiDisplay h, UInt8 state, unsigned edidBytes)
++{
++    const int s = nvrmDynDpySlot(h);
++    if (s < 0 || gDynDpyState[s] == state) return;
++    gDynDpyState[s] = state;
++    static const char *const what[] = { "", "getDynamicDisplayInfo FAILED", "not connected yet (the hub has not delivered the sink's EDID)",
++                                        "connected but getStaticDisplayInfo FAILED", "connected" };
++    IOLog("NVRM-fb: MST display 0x%x: %s (edid %u B)\n", h, what[state <= 4 ? state : 0], edidBytes);
++}
++// An announced MST display that is not usable yet (EDID still on its way through the hub) is looked at again a few times
++// without needing the nvfbhotplugpoll boot-arg. The count restarts with every new announcement.
++static const unsigned kNvrmDynDpyRetries = 10;
++static volatile unsigned gDynDpyRetry = 0;
++static bool nvrmDynDpyPending()
++{
++    const SInt32 n = nvrmDynDpyCount();
++    for (SInt32 i = 0; i < n; i++) if (gDynDpyState[i] >= 1 && gDynDpyState[i] <= 3) return true;
++    return false;
++}
++// P15 change: STANDBY FRAMEBUFFER (boot-arg nvfbstandby=1). WindowServer opens the framebuffers that exist when it
++// registers the GPU and never one that is born later (2026-11-13 17:39 boot), and with no framebuffer NVAccel declares
++// the card headless for the whole boot. So a dock plugged in after a boot without it could never light up. With the
++// boot-arg, a boot that finds no display still starts framebuffer 0: display handle 0, offline (fDpyLost), a
++// placeholder 1920x1080 mode, scanout memory for up to 3840x2160 (computeScanoutCaps doubles an unknown panel's
++// raster). WindowServer opens it like any Mac framebuffer with nothing plugged in. When a display then appears,
++// hotplugFire binds it to that framebuffer and takes the driver's own reconnect path (the one an unplug/replug uses:
++// relight, adopt the EDID, connect interrupt). Without the boot-arg nothing here runs.
++static bool nvrmStandbyWanted()
++{
++    static int on = -1;
++    if (on < 0) { UInt32 v = 0; on = (PE_parse_boot_argn("nvfbstandby", &v, sizeof v) && v) ? 1 : 0; }
++    return on == 1;
++}
++// CTA-861 1920x1080 @ 60 Hz (VIC 16): every monitor lists it, and it is only on a head until WindowServer sets a mode.
++static void nvrmStandbyMode(struct NvKmsKapiDisplayMode *m)
++{
++    nvu_zero(m, sizeof *m);
++    struct NvKmsKapiDisplayModeTimings &t = m->timings;
++    t.refreshRate = 60000; t.pixelClockHz = 148500000;
++    t.hVisible = 1920; t.hSyncStart = 2008; t.hSyncEnd = 2052; t.hTotal = 2200;
++    t.vVisible = 1080; t.vSyncStart = 1084; t.vSyncEnd = 1089; t.vTotal = 1125;
++    t.flags.hSyncPos = 1; t.flags.vSyncPos = 1;
++}
++// At boot the hub answers a moment AFTER the first scan (P15 + Lenovo 40AY: announced 0.2 s later, connected with its
++// EDID within 1.7 s). A display added only then became a "connected after boot" framebuffer about 3 s late: NVRMFB had
++// already published connected-displays = 0, NVRM released the boot hold, NVAccel declared the card headless, and
++// WindowServer started with no NVIDIA framebuffer and never opened the late one (2026-11-13 17:39 boot: "GPU: FB: 0 of
++// 0 opened"). So the boot enumeration waits here before it publishes its count: a short time for an announcement, and
++// if one comes, longer for that display to report connected. Boot-arg nvfbmstwait=<ms> sets the total (0 = no wait).
++// Returns true when an announced display is connected, i.e. the enumeration should look at the announced handles.
++static bool nvrmMstBootWait(struct NvKmsKapiFunctionsTable *kms, struct NvKmsKapiDevice *dev, struct NvKmsKapiDynamicDisplayParams *dd)
++{
++    UInt32 announceMs = 1500, totalMs = 6000, arg = 0;
++    if (PE_parse_boot_argn("nvfbmstwait", &arg, sizeof arg)) {
++        if (!arg) return false;
++        totalMs = arg > 20000 ? 20000 : arg;
++        if (announceMs > totalMs) announceMs = totalMs;
++    }
++    UInt32 waited = 0;
++    while (waited < totalMs) {
++        const SInt32 nd = nvrmDynDpyCount();
++        if (!nd && waited >= announceMs) {
++            IOLog("NVRM-fb: MST: no display announced within %u ms of the first scan\n", (unsigned)waited);
++            return false;
++        }
++        for (SInt32 i = 0; i < nd; i++) {
++            nvu_zero(dd, sizeof *dd); dd->handle = gDynDpy[i];
++            if (dd->handle && kms->getDynamicDisplayInfo(dev, dd) && dd->connected) {
++                IOLog("NVRM-fb: MST: display 0x%x is connected %u ms after the first scan -- it joins the boot enumeration\n",
++                      dd->handle, (unsigned)waited);
++                return true;
++            }
++        }
++        const UInt32 step = nd ? 300 : 100;
++        IOSleep(step); waited += step;
++    }
++    IOLog("NVRM-fb: MST: %d display(s) announced but none connected within %u ms -- left to the hot-plug scan\n",
++          (int)nvrmDynDpyCount(), (unsigned)waited);
++    return false;
+ }
+ // getDynamicDisplayInfo with the display's EDID override, when there is one
+ static NvBool nvrmDynamicDisplayInfo(struct NvKmsKapiFunctionsTable *kms, struct NvKmsKapiDevice *dev, struct NvKmsKapiDynamicDisplayParams *dd)
+@@ -695,6 +816,7 @@
+     volatile SInt32 fWillSleepOff = 0;
+     static IOReturn sleepTap(OSObject *self, void *, IOFramebuffer *, IOIndex event, void *info);
+     bool fDpyLost = false;   // the connector is disconnected; re-sense after its EDID is restored
++    bool fStandby = false;   // P15 change: started with no display at all (boot-arg nvfbstandby=1), see nvrmStandbyWanted
+     // macOS pushes an all-black output LUT right after a display comes back; only that window is ignored so a
+     // deliberate fade or blackout still applies.
+     UInt64 fBlackLutDeadline = 0;
+@@ -702,8 +824,13 @@
+     static void eventCallback(const struct NvKmsKapiEvent *event) {
+         // only display changes are logged: the routine events arrive every minute for as long as the Mac is up, and
+         // in sent logs they pushed every boot line past the collector's 512 KB limit
+-        if (event->type == NVKMS_EVENT_TYPE_DPY_CHANGED || event->type == NVKMS_EVENT_TYPE_DYNAMIC_DPY_CONNECTED)
+-            FBLOG("kapi event type %d (display change)", (int)event->type);
++        if (event->type == NVKMS_EVENT_TYPE_DYNAMIC_DPY_CONNECTED) {   // P15 change: a DisplayPort MST display, see gDynDpy
++            const bool fresh = nvrmDynDpyNote(event->u.dynamicDisplayConnected.display);
++            gDynDpyRetry = 0;
++            FBLOG("kapi event type %d (display change): MST display 0x%x announced%s", (int)event->type,
++                  event->u.dynamicDisplayConnected.display, fresh ? " -- remembered for the display scans" : "");
++        } else if (event->type == NVKMS_EVENT_TYPE_DPY_CHANGED)
++            FBLOG("kapi event type %d (display change): display 0x%x", (int)event->type, event->u.displayChanged.display);
+         if (event->type == NVKMS_EVENT_TYPE_FLIP_OCCURRED && event->u.flipOccurred.head < 8
+             && event->u.flipOccurred.layer == NVKMS_KAPI_LAYER_PRIMARY_IDX) {
+             OSIncrementAtomic(&sFlipLatched[event->u.flipOccurred.head]);
+@@ -1168,12 +1295,22 @@
+         if (!fKms->getDisplays(fDev, &n, NULL) || n == 0) { FBLOG("getDisplays: none"); return false; }
+         if (n > sizeof handles / sizeof handles[0]) n = sizeof handles / sizeof handles[0];
+         if (!fKms->getDisplays(fDev, &n, handles)) return false;
++        const NvU32 listed = n;   // P15 change: plus the MST displays NVKMS has announced so far
++        n = nvrmDynDpyAppend(handles, n, (NvU32)(sizeof handles / sizeof handles[0]));
++        if (n != listed) FBLOG("getDisplays: %u handle(s) listed + %u MST display(s) announced by event", listed, n - listed);
+         FBLOG("getDisplays: %u handle(s); this GPU has %u heads and %u connectors",
+               n, fNumHeads, fNumConnectors);
+         struct NvKmsKapiDynamicDisplayParams *dd = (struct NvKmsKapiDynamicDisplayParams *)IOMalloc(sizeof *dd);
+         if (!dd) return false;
+         gNDpy = 0;
+-        for (NvU32 i = 0; i < n; i++) {
++        for (int pass = 0; pass < 2; pass++) {   // P15 change: pass 1 = the MST displays announced after pass 0, see nvrmMstBootWait
++        NvU32 from = 0;
++        if (pass == 1) {
++            if (gNDpy > 0 || !nvrmMstBootWait(fKms, fDev, dd)) break;
++            n = nvrmDynDpyAppend(handles, listed, (NvU32)(sizeof handles / sizeof handles[0]));
++            from = listed;
++        }
++        for (NvU32 i = from; i < n; i++) {
+             nvu_zero(dd, sizeof *dd); dd->handle = handles[i];
+             if (!nvrmDynamicDisplayInfo(fKms, fDev, dd)) {
+                 FBLOG("dpy %u/%u 0x%x: getDynamicDisplayInfo FAILED", i, n, handles[i]);
+@@ -1194,7 +1331,16 @@
+             r->edidSize = dd->edid.bufferSize > sizeof r->edid ? (NvU32)sizeof r->edid : dd->edid.bufferSize;
+             nvu_copy(r->edid, dd->edid.buffer, r->edidSize);
+         }
++        }
+         IOFree(dd, sizeof *dd);
++        if (gNDpy == 0 && n > 0 && nvrmStandbyWanted()) {   // P15 change: see nvrmStandbyWanted
++            struct nvrm_dpy_rec *r = &gDpy[0];
++            nvu_zero(r, sizeof *r);
++            r->headMask = fNumHeads >= 32 ? 0xffffffffu : ((1u << fNumHeads) - 1);
++            gNDpy = 1;
++            FBLOG("STANDBY: no display at boot -- framebuffer 0 starts offline so a display plugged in later has a "
++                  "framebuffer WindowServer already opened (nvfbstandby)");
++        }
+         if (getProvider()) getProvider()->setProperty("connected-displays", (unsigned long long)gNDpy, 32);
+         FBLOG("ENUMERATED: %d connected display(s) of %u handle(s), %u heads available",
+               gNDpy, n, fNumHeads);
+@@ -1279,11 +1425,13 @@
+     {
+         struct nvrm_dpy_rec *r = &gDpy[fIndex];
+         fDisplay = r->handle; fConnector = r->connector; fInternal = r->internal; fVrrSupported = r->vrr && vrrAllowed();
++        fStandby = (r->handle == 0);   // P15 change
++        if (fStandby) { fDpyLost = true; FBLOG("fb%u: STANDBY framebuffer: no display yet, connection reported offline", fIndex); }
+         if (fInternal) FBLOG("fb%u: display 0x%x is internal -- reporting kIOConnectionBuiltIn", fIndex, fDisplay);
+         takeEdid(r->edid, r->edidSize);
+         FBLOG("fb%u: EDID %u B, panel %ux%u mm (imageWidth/imageHeight)", fIndex, (unsigned)fEdidSize,
+               (unsigned)fEdidMmW, (unsigned)fEdidMmH);
+-        publishDisplayAudioProperties();
++        if (!fStandby) publishDisplayAudioProperties();
+         NvU32 avail = r->headMask & ~gHeadsTaken;
+         if (gBootHead >= 0) {
+             if (fDisplay == gBootDpy && (avail & (1u << gBootHead))) avail = 1u << gBootHead;
+@@ -1313,7 +1461,8 @@
+     // black on some boots and correctly on others. Ties keep the higher pixel clock so the boot mode is
+     // the native raster's top rate.
+     bool have = false; NvU64 bestArea = 0; NvU32 bestClock = 0;
+-    for (NvU32 i = 0; i < 256; i++) {
++    if (fStandby) { nvrmStandbyMode(&fMode); have = true; }   // P15 change: no display to ask for modes
++    for (NvU32 i = 0; i < 256 && !fStandby; i++) {
+         struct NvKmsKapiDisplayMode m = {}; NvBool valid = NV_FALSE, preferred = NV_FALSE;
+         int r = fKms->getDisplayMode(fDev, fDisplay, i, &m, &valid, &preferred);
+         if (r < 0) break;
+@@ -1850,6 +1999,7 @@
+     if (!me->fKms->getDisplays(me->fDev, &n, NULL)) return;
+     if (n > sizeof handles / sizeof handles[0]) n = sizeof handles / sizeof handles[0];
+     if (n && !me->fKms->getDisplays(me->fDev, &n, handles)) return;
++    n = nvrmDynDpyAppend(handles, n, (NvU32)(sizeof handles / sizeof handles[0]));   // P15 change: MST displays, see gDynDpy
+     struct NvKmsKapiDynamicDisplayParams *dd = (struct NvKmsKapiDynamicDisplayParams *)IOMalloc(sizeof *dd);
+     if (!dd) return;
+     int added = 0;
+@@ -1917,9 +2067,47 @@
+             }
+             continue;
+         }
+-        if (!dynOk || !dd->connected) continue;
++        if (!dynOk || !dd->connected) { nvrmDynDpyLog(handles[i], dynOk ? 2 : 1, dynOk ? dd->edid.bufferSize : 0); continue; }
+         struct NvKmsKapiStaticDisplayInfo si = {};
+-        if (!me->fKms->getStaticDisplayInfo(me->fDev, handles[i], &si)) continue;
++        if (!me->fKms->getStaticDisplayInfo(me->fDev, handles[i], &si)) { nvrmDynDpyLog(handles[i], 3, dd->edid.bufferSize); continue; }
++        nvrmDynDpyLog(handles[i], 4, dd->edid.bufferSize);
++        {   // P15 change: the first display after a boot without one goes to the standby framebuffer (see nvrmStandbyWanted)
++            NVRMNVDAFramebuffer *sb = (gNDpy > 0 && gDpy[0].handle == 0) ? gFBs[0] : nullptr;
++            if (sb && sb->fStandby && sb->fDisplay == 0 && !OSAddAtomic(0, &sb->fStopping) && (si.headMask & (1u << sb->fHead))) {
++                struct nvrm_dpy_rec *r = &gDpy[0];
++                r->connected = NV_TRUE; r->mst = si.isDpMST; r->vrr = dd->vrrSupported;
++                r->handle = handles[i]; r->connector = si.connectorHandle; r->headMask = si.headMask; r->internal = si.internal;
++                r->hdaConnectorType = si.internal ? 0 : nvrmQueryHdaConnectorType(me->fKms, me->fDev, si.connectorHandle);
++                r->edidSize = dd->edid.bufferSize > sizeof r->edid ? (NvU32)sizeof r->edid : dd->edid.bufferSize;
++                nvu_copy(r->edid, dd->edid.buffer, r->edidSize);
++                sb->fDisplay = handles[i]; sb->fConnector = si.connectorHandle; sb->fInternal = si.internal;
++                sb->fVrrSupported = r->vrr && vrrAllowed();
++                // the placeholder timing becomes this display's own validated mode of the same raster, nearest 60 Hz
++                bool same = false; NvU32 bestGap = 0; struct NvKmsKapiDisplayMode pick = {};
++                for (NvU32 q = 0; q < 256; q++) {
++                    struct NvKmsKapiDisplayMode m = {}; NvBool valid = NV_FALSE, pref = NV_FALSE;
++                    const int rr = me->fKms->getDisplayMode(me->fDev, handles[i], q, &m, &valid, &pref);
++                    if (rr < 0) break;
++                    if (rr == 0 || !valid || m.timings.flags.interlaced || m.timings.flags.doubleScan ||
++                        m.timings.hVisible != sb->fBootW || m.timings.vVisible != sb->fBootH) continue;
++                    const NvU32 gap = m.timings.refreshRate > 60000 ? m.timings.refreshRate - 60000 : 60000 - m.timings.refreshRate;
++                    if (!same || gap < bestGap) { pick = m; bestGap = gap; same = true; }
++                }
++                if (same) { sb->fMode = pick; sb->fKmsMode = pick; sb->fBootMode = pick; }
++                sb->takeEdid(r->edid, r->edidSize);
++                sb->fDpyLost = false;
++                sb->fRelightAudioValid = dd->edid.bufferSize >= 128;
++                sb->fBlackLutDeadline = 0;
++                clock_interval_to_deadline(15000, kMillisecondScale, &sb->fBlackLutDeadline);
++                sb->fEdidSwapped = true;
++                if (nrelight < sizeof relight / sizeof relight[0]) { sb->retain(); relight[nrelight++] = sb; }
++                FBLOG("STANDBY: display 0x%x connector 0x%x headMask 0x%x (edid %u B) bound to framebuffer 0 on head %u; %ux%u "
++                      "timing %s -- relight and connect interrupt follow", handles[i], (unsigned)si.connectorHandle,
++                      (unsigned)si.headMask, (unsigned)r->edidSize, sb->fHead, sb->fBootW, sb->fBootH,
++                      same ? "taken from the display's own mode list" : "stays the CTA placeholder (the display lists none)");
++                continue;
++            }
++        }
+         if (gNDpy >= (int)(sizeof gDpy / sizeof gDpy[0])) break;
+         struct nvrm_dpy_rec *r = &gDpy[gNDpy];
+         r->connected = dd->connected ? NV_TRUE : NV_FALSE; r->mst = si.isDpMST; r->vrr = dd->vrrSupported;
+@@ -1934,7 +2122,7 @@
+     for (int k = 0; k < gNDpy; k++) {
+         bool listed = false;
+         for (NvU32 i = 0; i < n; i++) if (gDpy[k].handle == handles[i]) { listed = true; break; }
+-        if (listed) continue;
++        if (listed || !gDpy[k].handle) continue;   // P15 change: handle 0 = the unbound standby record
+         nvu_zero(dd, sizeof *dd); dd->handle = gDpy[k].handle;
+         if (!me->fKms->getDynamicDisplayInfo(me->fDev, dd) || dd->connected) continue;
+         gDpy[k].connected = false;
+@@ -1977,6 +2165,10 @@
+         fb->release();
+     }
+     surroundCheck();
++    if (nvrmDynDpyPending() && gDynDpyRetry < kNvrmDynDpyRetries && gHotplug) {   // P15 change: MST display not ready yet
++        gDynDpyRetry++;
++        uint64_t d; clock_interval_to_deadline(2000, kMillisecondScale, &d); thread_call_enter_delayed(gHotplug, d);
++    }
+     if (!added) {   // still nothing: a boot that found no display keeps looking, 3 s apart, a few times
+         if (gNDpy == 0 && gBootRetry < kNvrmBootRetries) {
+             const unsigned ms = nvrmBootRetryDelayMs(gBootRetry++);
+@@ -3382,6 +3574,10 @@
+ {
+     FBLOG("enableController");
+     if (fProxy) return kIOReturnSuccess;
++    if (fStandby && fDpyLost) {   // P15 change: nothing to light; the open must still succeed (see the note below)
++        FBLOG("fb%u: STANDBY framebuffer opened with no display -- no mode set until one is plugged in", fIndex);
++        return kIOReturnSuccess;
++    }
+     fEnableAbs = mach_absolute_time();
+     const bool ok = applyMode();
+     // A failed boot mode set must not fail the open. IOFramebuffer::open() marks a framebuffer whose enableController

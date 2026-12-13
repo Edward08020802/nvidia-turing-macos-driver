@@ -1,0 +1,13 @@
+REGEDIT4
+
+[HKEY_CURRENT_USER\Software\Wine\DllOverrides]
+"dxgi"="native,builtin"
+"d3d11"="native,builtin"
+"d3d10core"="native,builtin"
+"d3d9"="native,builtin"
+
+[HKEY_CURRENT_USER\Software\Wine\AppDefaults\steamwebhelper.exe\DllOverrides]
+"dxgi"="builtin"
+"d3d11"="builtin"
+"d3d10core"="builtin"
+"d3d9"="builtin"

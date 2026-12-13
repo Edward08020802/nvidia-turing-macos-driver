@@ -1,0 +1,18 @@
+#!/bin/bash
+# Run a Windows program under Wine with DXVK, its Vulkan going straight to nullmoth's NVK driver on the Quadro T2000
+# (no MoltenVK, no Metal translation in the game's path). Same idea as Proton on Linux.
+#   tools/winenvk/wine-nvk <program.exe> [args]      (also: wine-nvk winecfg, wine-nvk wineboot, ...)
+# Prefix: ~/.wine-nvk. Wine: /Applications/Wine Devel.app (Gcenx build 11.21). DXVK 3.1.1 dlls installed by setup.sh.
+# Env knobs: NVK_OFF=1 -> Wine's own MoltenVK instead (comparison); DXVK_HUD=fps,devinfo,gpuload etc. passes through.
+WINEAPP="/Applications/Wine Devel.app/Contents/Resources/wine"
+export WINEPREFIX=${WINEPREFIX:-$HOME/.wine-nvk}
+export PATH="$WINEAPP/bin:$PATH"
+[ -z "${NVK_OFF:-}" ] && export VK_DRIVER_FILES=/Library/GPUBundles/nvmtl/nvk_icd.json
+export WINEDLLOVERRIDES="mscoree,mshtml=${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"   # DXVK overrides live in the prefix registry (setup.sh); Steam's browser is excluded there
+export DXVK_LOG_PATH=${DXVK_LOG_PATH:-$HOME/Library/Logs/dxvk}
+export WINEDEBUG=${WINEDEBUG:--all}
+mkdir -p "$DXVK_LOG_PATH"
+case "${1:-}" in
+  wine*|regedit|msiexec|notepad) cmd=$1; shift; exec "$cmd" "$@" ;;
+  *) exec wine "$@" ;;
+esac

@@ -1,0 +1,844 @@
+diff -ruN a/NVRM.cpp b/NVRM.cpp
+--- a/NVRM.cpp	2026-11-29 09:12:46
++++ b/NVRM.cpp	2026-11-29 09:13:44
+@@ -82,6 +82,15 @@
+     return on == 1;
+ }
+ #include "nv_rtd3_policy.h"
++#include "nv_rtd3_activity.h"   // nvrtd3 (tools/nvrtd3): the activity-based runtime power-off
++extern "C" int  nv_rtd3a_arm_ops(const struct nv_rtd3a_ops *ops);
++extern "C" void nv_rtd3_disarm(void);
++extern "C" void nv_rtd3_publish_node(void);   // /dev/nvrtd3 while nvrtd3=1: the lazy-device switch for sandboxed apps
++extern "C" void nv_rtd3_remove_node(void);
++extern "C" void nv_rtd3_before_system_sleep(void);
++extern "C" char *nv_rtd3_last_caller_buf(void);
++extern "C" int  nvkms_xnu_pm_waiters(void);
++extern "C" void proc_selfname(char *buf, int size);
+ extern "C" void nv_rtd3_arm(const struct nv_rtd3_ops *ops);
+ extern "C" void nvrm_power_start(nv_state_t *nv);   // nvrm_power.cpp
+ extern "C" void nvrm_power_stop(void);
+@@ -196,6 +205,21 @@
+     void gpuSuspend();
+     void gpuResume();
+     void rtd3Arm();   // opt-in D3cold (nvrtd3=1): kexts/NVRM/nv_rtd3.cpp
++public:
++    // nvrtd3 (tools/nvrtd3): the driver's side of the runtime power-off
++    int  rtd3Running();
++    int  rtd3UserChannels();
++    int  rtd3Cut();
++    int  rtd3Restore();
++private:
++    struct Rtd3Pci {              // what a power cut loses and is put back by hand, on top of IOPCIFamily's own shadow
++        bool valid;
++        UInt16 cmd; UInt8 cls, lat, intl;
++        UInt8 msi; UInt16 msiCtl; UInt32 msiLo, msiHi; UInt16 msiData;
++        UInt8 pcie; UInt16 devCtl, lnkCtl, devCtl2, lnkCtl2;
++    } fRtd3Pci = {};
++    void rtd3PciSave();
++    void rtd3PciRestore();
+     void pciSaveForSleep();
+     bool pciRestoreAfterWake();
+     bool gpuAnswers();
+@@ -236,18 +260,29 @@
+ static thread_t gNvPmOwner;
+ static SInt64   gNvPmWaited;
+ SYSCTL_QUAD(_debug, OID_AUTO, nvrm_pm_waited, CTLFLAG_RD, &gNvPmWaited, "RM calls that waited for a GPU resume");
++// nvrtd3 (tools/nvrtd3): threads asleep at the closed gate right now (a runtime power-off powers the GPU back on for
++// them), and when a client call last went in (the power-off waits for a quiet minute).
++static volatile SInt32 gNvPmBlocked;
++static volatile uint64_t gNvPmLastUse;
++static char *gNvRtd3Caller;   // set when RTD3 is armed: debug.nvrtd3_last_caller
+ extern "C" int nv_xnu_pm_enter(void)
+ {
+     if (!gNvPmGate || current_thread() == gNvPmOwner) return 0;
+     IOLockLock(gNvPmGate);
+     if (gNvPmClosed) {
+         OSIncrementAtomic64(&gNvPmWaited);
++        gNvPmBlocked++;
+         while (gNvPmClosed) IOLockSleep(gNvPmGate, &gNvPmClosed, THREAD_UNINT);
++        gNvPmBlocked--;
+     }
+     gNvPmUsers++;
++    gNvPmLastUse = mach_absolute_time();
+     IOLockUnlock(gNvPmGate);
++    if (gNvRtd3Caller) proc_selfname(gNvRtd3Caller, 32);
+     return 1;
+ }
++extern "C" int nv_xnu_pm_blocked(void) { return (int)gNvPmBlocked; }
++extern "C" uint64_t nv_xnu_pm_last_use(void) { return gNvPmLastUse; }
+ extern "C" void nv_xnu_pm_exit(int counted)
+ {
+     if (!counted || !gNvPmGate) return;
+@@ -284,6 +319,13 @@
+ }
+ // System wake runs on another PM thread than the sleep that closed the gate: hand it the gate before RM and NVKMS
+ // resume (nvKmsResume's RM calls waited at the gate on the wake thread until the 180 s wake watchdog panicked).
++static void nv_xnu_pm_disown(void)
++{
++    if (!gNvPmGate) return;
++    IOLockLock(gNvPmGate);
++    gNvPmOwner = NULL;
++    IOLockUnlock(gNvPmGate);
++}
+ static void nv_xnu_pm_take(void)
+ {
+     if (!gNvPmGate) return;
+@@ -771,6 +813,7 @@
+     }
+     LOG("armed on %02x:%02x.%d %04x:%04x", bus, dev, fn, nv->pci_info.vendor_id, nv->pci_info.device_id);
+     fPCI->setProperty("nvrm-claimed", kOSBooleanTrue);
++    nv_rtd3_publish_node();   // nvrtd3: before NVAccel (it waits for nvrm-claimed) can hand the card to any Metal client
+     if (!gNvClientsLock) gNvClientsLock = IOLockAlloc();
+     if (!gNvClientsLock) { LOG("IOLockAlloc FAILED"); return false; }
+     {
+@@ -1947,6 +1990,8 @@
+ 
+ void NVRM::stop(IOService *provider)
+ {
++    nv_rtd3_disarm();   // nvrtd3: the monitor's thread call must not outlive this object
++    nv_rtd3_remove_node();
+     nvrm_power_stop();
+     // Keep the lock until free(): another service can retain this object and
+     // call its platform interface after stop(), when it must answer NotReady.
+@@ -2008,6 +2053,8 @@
+ 
+ void NVRM::systemWillShutdown(IOOptionBits specifier)
+ {
++    nv_rtd3_before_system_sleep();   // nvrtd3: a GPU switched off at runtime gets its slot power and PCI state back first
++    nv_rtd3_disarm();                // and the monitor stops: it stays on until the machine is off
+     char off[8] = { 0 };
+     if (!fShutdownHandled && !PE_parse_boot_argn("-nvrmnoshutdown", off, sizeof off) && fPCI) {
+         fShutdownHandled = true;
+@@ -2141,6 +2188,7 @@
+ IOReturn NVRM::setPowerState(unsigned long ordinal, IOService *device)
+ {
+     nv_xnu_power_refresh();        // a wake can be a change of power source; this runs before the firmware asks
++    if (ordinal == 0) nv_rtd3_before_system_sleep();   // nvrtd3: a GPU switched off at runtime gets its slot back first
+     const SInt32 pm = OSAddAtomic(0, &fGpuPm);
+     if (ordinal == 0 && pm == kGpuPmRunning && fAdapter) gpuSuspend();
+     else if (ordinal != 0 && pm == kGpuPmSuspended) { nv_rtd3_before_system_resume(); gpuResume(); }
+@@ -2209,8 +2257,26 @@
+     for (int i = 0; s && i < 16 && !a; i++) { s = s->getProvider(); a = OSDynamicCast(IOACPIPlatformDevice, s); }
+     return a;
+ }
++// nvrtd3 (tools/nvrtd3): a framebuffer counts as lit only with a display attached (IODisplayConnect with an IODisplay
++// under it). nvfbstandby=1 keeps one display-less framebuffer of ours published for hotplug; upstream counted it, so the
++// GPU could never power off. Another GPU's panel published as ours (hybrid switch on) still counts as before.
++static bool rtd3FbHasDisplay(IOService *fb)
++{
++    bool lit = false;
++    if (OSIterator *ci = fb->getChildIterator(gIOServicePlane)) {
++        while (OSObject *o = ci->getNextObject()) {
++            IOService *c = OSDynamicCast(IOService, o);
++            if (!c || !c->metaCast("IODisplayConnect")) continue;
++            if (OSIterator *di = c->getChildIterator(gIOServicePlane)) {
++                while (OSObject *d = di->getNextObject()) if (OSDynamicCast(IOService, d) && ((IOService *)d)->metaCast("IODisplay")) lit = true;
++                di->release();
++            }
++        }
++        ci->release();
++    }
++    return lit;
++}
+ static int rtd3Heads(void *) {
+-    // Every framebuffer: this GPU's own heads, and (hybrid switch on) another GPU's panel published as a head of ours.
+     int hy = 0; { int lv = 0; const int present = PE_parse_boot_argn("nmhybrid", &lv, sizeof(lv)); hy = present && lv >= 1 && lv <= 4; }
+     OSDictionary *m = IOService::serviceMatching("IOFramebuffer"); if (!m) return 1;   // cannot look: treat as lit
+     OSIterator *it = IOService::getMatchingServices(m); m->release();
+@@ -2218,40 +2284,123 @@
+     if (it) {
+         while (OSObject *o = it->getNextObject()) {
+             IOService *s = OSDynamicCast(IOService, o); if (!s) continue;
+-            if (s->metaCast("NVRMNVDAFramebuffer")) own++;
++            if (s->metaCast("NVRMNVDAFramebuffer")) { if (rtd3FbHasDisplay(s)) own++; }
+             else if (OSNumber *id = OSDynamicCast(OSNumber, s->getProperty("IOFBDependentID"))) { if (id->unsigned64BitValue() == 0x4E56524D00000001ull) foreign++; }
+         }
+         it->release();
+     }
+     return nv_rtd3_heads_lit(own, foreign, hy);
+ }
+-static int rtd3Clients(void *ctx) {
+-    IOService *n = (IOService *)ctx; int rm = 0, accel = 0;
+-    if (OSIterator *it = n->getClientIterator()) { while (OSObject *o = it->getNextObject()) if (OSDynamicCast(IOUserClient, o)) rm++; it->release(); }
+-    // Metal applications attach to the accelerator, not to NVRM
+-    if (OSDictionary *m = IOService::serviceMatching("IOAccelerator")) {
+-        if (OSIterator *it = IOService::getMatchingServices(m)) {
+-            while (OSObject *o = it->getNextObject()) {
+-                IOService *a = OSDynamicCast(IOService, o); const char *cn = a ? a->getMetaClass()->getClassName() : nullptr;
+-                if (!cn || strncmp(cn, "NV", 2)) continue;
+-                if (OSIterator *ci = a->getClientIterator()) { while (OSObject *c = ci->getNextObject()) if (OSDynamicCast(IOUserClient, c)) accel++; ci->release(); }
+-            }
+-            it->release();
+-        }
+-        m->release();
++extern "C" NV_STATUS nvrm_rtd3_user_channels(nv_state_t *nv, NvU32 *pUser, NvU32 *pAll);   // nvrm_pmgr.c
++extern "C" int nv_xnu_pm_blocked(void);
++extern "C" uint64_t nv_xnu_pm_last_use(void);
++int NVRM::rtd3Running()
++{
++    return fAdapter && fPassDone >= 2 && OSAddAtomic(0, &fGpuPm) == kGpuPmRunning && !isInactive();
++}
++int NVRM::rtd3UserChannels()
++{
++    if (!rtd3Running()) return -1;
++    NvU32 user = 0, all = 0;
++    const NV_STATUS st = nvrm_rtd3_user_channels(&fNv, &user, &all);
++    if (st != NV_OK) { static int said; if (said++ < 3) LOG("RTD3 channel count failed: 0x%x", (unsigned)st); return -1; }
++    return (int)user;
++}
++static UInt8 rtd3FindCap(IOPCIDevice *d, UInt8 id)
++{
++    for (UInt8 c = d->configRead8(0x34) & 0xfc, n = 0; c && n < 48; c = d->configRead8(c + 1) & 0xfc, n++)
++        if (d->configRead8(c) == id) return c;
++    return 0;
++}
++// A power cut resets the whole function. IOPCIFamily's saveDeviceState/restoreDeviceState shadow its config space, and
++// pciSaveForSleep/pciRestoreAfterWake put back the BARs, ReBAR and the root port; these are the registers the RM needs
++// for its interrupt and link that neither of those promises: MSI (the RM's interrupt), PCIe device/link control.
++void NVRM::rtd3PciSave()
++{
++    Rtd3Pci &r = fRtd3Pci; r = {};
++    r.cmd = fPCI->configRead16(0x04); r.cls = fPCI->configRead8(0x0c); r.lat = fPCI->configRead8(0x0d); r.intl = fPCI->configRead8(0x3c);
++    if ((r.msi = rtd3FindCap(fPCI, 0x05))) {
++        r.msiCtl = fPCI->configRead16(r.msi + 2); r.msiLo = fPCI->configRead32(r.msi + 4);
++        const bool w64 = r.msiCtl & 0x80;
++        if (w64) { r.msiHi = fPCI->configRead32(r.msi + 8); r.msiData = fPCI->configRead16(r.msi + 12); }
++        else r.msiData = fPCI->configRead16(r.msi + 8);
+     }
+-    return nv_rtd3_clients_total(rm, accel);
++    if ((r.pcie = rtd3FindCap(fPCI, 0x10))) {
++        r.devCtl = fPCI->configRead16(r.pcie + 0x08); r.lnkCtl = fPCI->configRead16(r.pcie + 0x10);
++        r.devCtl2 = fPCI->configRead16(r.pcie + 0x28); r.lnkCtl2 = fPCI->configRead16(r.pcie + 0x30);
++    }
++    r.valid = true;
++    LOG("RTD3: saved PCI state - cmd 0x%04x, MSI @0x%02x ctl 0x%04x addr 0x%08x%08x data 0x%04x, PCIe @0x%02x devctl 0x%04x lnkctl 0x%04x",
++        r.cmd, r.msi, r.msiCtl, r.msiHi, r.msiLo, r.msiData, r.pcie, r.devCtl, r.lnkCtl);
+ }
++void NVRM::rtd3PciRestore()
++{
++    Rtd3Pci &r = fRtd3Pci;
++    if (!r.valid) return;
++    fPCI->configWrite8(0x0c, r.cls); fPCI->configWrite8(0x0d, r.lat); fPCI->configWrite8(0x3c, r.intl);
++    if (r.pcie) {
++        fPCI->configWrite16(r.pcie + 0x08, r.devCtl); fPCI->configWrite16(r.pcie + 0x28, r.devCtl2);
++        fPCI->configWrite16(r.pcie + 0x30, r.lnkCtl2); fPCI->configWrite16(r.pcie + 0x10, r.lnkCtl);
++    }
++    if (r.msi) {   // address and data first, the enable bit last
++        fPCI->configWrite32(r.msi + 4, r.msiLo);
++        if (r.msiCtl & 0x80) { fPCI->configWrite32(r.msi + 8, r.msiHi); fPCI->configWrite16(r.msi + 12, r.msiData); }
++        else fPCI->configWrite16(r.msi + 8, r.msiData);
++        fPCI->configWrite16(r.msi + 2, r.msiCtl);
++    }
++    // the command register (memory decode, bus mastering) is pciRestoreAfterWake's, after the BARs are back
++    const UInt16 ctl = r.msi ? fPCI->configRead16(r.msi + 2) : 0;
++    LOG("RTD3: PCI state put back - MSI ctl 0x%04x (saved 0x%04x), devctl 0x%04x, lnkctl 0x%04x", ctl, r.msiCtl,
++        r.pcie ? fPCI->configRead16(r.pcie + 0x08) : 0, r.pcie ? fPCI->configRead16(r.pcie + 0x10) : 0);
++}
++// After gpuSuspend (RM standby, gate closed): save the PCI state, run the firmware's power-off method and check the slot
++// really went dark (config reads 0xffff). 1 = off, 0 = the method failed, -2 = it ran but the GPU kept answering.
++int NVRM::rtd3Cut()
++{
++    rtd3PciSave();
++    const IOReturn sv = fPCI->saveDeviceState();
++    fPCI->setProperty("nvrm-rtd3", "off");   // NVAccel's temperature poll stops touching BAR0 from here
++    IOACPIPlatformDevice *acpi = rtd3Acpi(this);
++    if (!nv_rtd3_power_off(acpi)) { fPCI->setProperty("nvrm-rtd3", "on"); LOG("RTD3: the power-off method failed (saveDeviceState 0x%x)", sv); return 0; }
++    UInt16 v = 0;
++    for (int i = 0; i < 50; i++) { v = fPCI->configRead16(0x00); if (v == 0xffff) break; IOSleep(10); }
++    if (v != 0xffff) {
++        fPCI->setProperty("nvrm-rtd3", "on");
++        LOG("RTD3: the power-off method ran but the GPU still answers (vendor 0x%04x) - the firmware declined", v);
++        return -2;
++    }
++    nv_xnu_pm_disown();   // the gate stays closed for minutes; the pooled thread that closed it must not keep a pass
++    LOG("RTD3: slot dark (saveDeviceState 0x%x)", sv);
++    return 1;
++}
++// Power method on, wait for the card on the bus, put the PCI state back. gpuResume follows in every case.
++int NVRM::rtd3Restore()
++{
++    IOACPIPlatformDevice *acpi = rtd3Acpi(this);
++    const bool m = nv_rtd3_power_on(acpi);
++    UInt16 v = 0xffff; int waited = 0;
++    for (; waited < 1000; waited += 10) { v = fPCI->configRead16(0x00); if (v == 0x10de) break; IOSleep(10); }
++    const IOReturn rs = fPCI->restoreDeviceState();
++    rtd3PciRestore();
++    fPCI->setProperty("nvrm-rtd3", "on");
++    LOG("RTD3: power-on method %s, GPU on the bus after %d ms (vendor 0x%04x), restoreDeviceState 0x%x", m ? "ran" : "FAILED", waited, v, rs);
++    return m && v == 0x10de;
++}
+ void NVRM::rtd3Arm()
+ {
+-    const struct nv_rtd3_ops ops = {
+-        this, rtd3Heads, rtd3Clients,
+-        [](void *c) { ((NVRM *)c)->gpuSuspend(); },
+-        [](void *c) { ((NVRM *)c)->gpuResume(); },
+-        [](void *c) { return nv_rtd3_power_off(rtd3Acpi((NVRM *)c)); },
+-        [](void *c) { return nv_rtd3_power_on(rtd3Acpi((NVRM *)c)); },
+-    };
+-    nv_rtd3_arm(&ops);
++    struct nv_rtd3a_ops ops = {};
++    ops.ctx = this;
++    ops.running       = [](void *c) { return ((NVRM *)c)->rtd3Running(); };
++    ops.heads_lit     = rtd3Heads;
++    ops.user_channels = [](void *c) { return ((NVRM *)c)->rtd3UserChannels(); };
++    ops.waiters       = [](void *) { return nv_xnu_pm_blocked() + nvkms_xnu_pm_waiters(); };
++    ops.last_call     = [](void *) { return nv_xnu_pm_last_use(); };
++    ops.acpi          = [](void *c) { return (void *)rtd3Acpi((NVRM *)c); };
++    ops.suspend       = [](void *c) { ((NVRM *)c)->gpuSuspend(); };
++    ops.cut           = [](void *c) { return ((NVRM *)c)->rtd3Cut(); };
++    ops.restore       = [](void *c) { return ((NVRM *)c)->rtd3Restore(); };
++    ops.resume        = [](void *c) { ((NVRM *)c)->gpuResume(); };
++    if (nv_rtd3a_arm_ops(&ops)) gNvRtd3Caller = nv_rtd3_last_caller_buf();
+ }
+ 
+ void NVRM::pciSaveForSleep()
+diff -ruN a/accel/nvrm-accel.cpp b/accel/nvrm-accel.cpp
+--- a/accel/nvrm-accel.cpp	2026-11-29 09:12:46
++++ b/accel/nvrm-accel.cpp	2026-11-29 09:12:47
+@@ -954,6 +954,9 @@
+     }
+ 
+     void sampleTemperature() {
++        // nvrtd3 (tools/nvrtd3): NVRM marks the PCI device "nvrm-rtd3" = "off" before it cuts the GPU's power at runtime;
++        // a register read then would go to a dark slot. The value comes back once the GPU is on again.
++        if (fPCI) if (OSString *rs = OSDynamicCast(OSString, fPCI->getProperty("nvrm-rtd3"))) if (rs->isEqualTo("off")) return;
+         if (!fTempRegs) {
+             fTempMap = fPCI->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0, 0);
+             if (!fTempMap) { ALOG("temperature: BAR0 map FAILED -- giving up"); return; }
+diff -ruN a/nv_rtd3.cpp b/nv_rtd3.cpp
+--- a/nv_rtd3.cpp	2026-11-29 09:12:46
++++ b/nv_rtd3.cpp	2026-11-29 09:14:28
+@@ -3,127 +3,319 @@
+  * Copyright (c) 2026 NullMoth Systems.
+  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+  *
+- * Opt-in D3cold for a discrete laptop GPU: evaluates the platform power resource's _OFF and _ON methods through the
+- * GPU's ACPI node (nv_rtd3_policy.h has the rules). Nothing here runs unless the boot argument nvrtd3=1 is set, and the
+- * power resource's ACPI path comes from the boot argument string nvrtd3res (for example \_SB.PCI0.PEG1.PG01), because
+- * the _PR3 package's references are not readable through the registry on every machine.
++ * Opt-in D3cold for a discrete laptop GPU. Nothing here runs unless the boot argument nvrtd3=1 is set.
+  *
+- * The callers (the driver's idle and wake paths, owned by the power-management code) ask nv_rtd3_may_off first.
++ * Rewritten for the Lenovo P15 (NvidiaTuringDriver/tools/nvrtd3, 2026-11-27): the upstream monitor waited for "no
++ * clients", which macOS never reaches (every GUI process opens every GPU), and evaluated <nvrtd3res>._OFF/_ON, which on
++ * this laptop's firmware do nothing under macOS (they act only for OSYS > 2009, and OSYS is set from Windows _OSI
++ * answers macOS does not give). Here:
++ *   - when: nv_rtd3_activity.h (busy = a lit NVIDIA display, an application-owned GPU channel, or a client RM call in the
++ *     last couple of seconds; off -> back on for any caller waiting at the PM gate or in NVKMS, or a request);
++ *   - how: the driver's own system-sleep path (NVKMS suspend, gate closed, channels stopped, RM standby with VRAM
++ *     preserved), then the platform power method: nvrtd3pg=<n> calls \_SB.PCI0.PGOF(n)/PGON(n) (Intel switchable
++ *     graphics, what _OFF/_ON call on Windows/Linux), otherwise <nvrtd3res>._OFF/_ON as upstream. NVRM.cpp saves and
++ *     restores the PCI state around the power cut and checks the slot really went dark;
++ *   - manual first: nvrtd3auto=1 (or sysctl debug.nvrtd3_auto=1) lets it power off by itself after nvrtd3idle seconds
++ *     (default 60); without it only `sysctl debug.nvrtd3_off=1` does. debug.nvrtd3_wake=1 powers it back on.
++ * A system sleep while the GPU is off powers the slot back first (RM stays in standby; the system wake resumes it).
+  */
+ #include <IOKit/IOService.h>
+ #include <IOKit/IOLib.h>
+ #include <IOKit/acpi/IOACPIPlatformDevice.h>
+ #include <pexpert/pexpert.h>
++#include <kern/thread_call.h>
++#include <kern/clock.h>
++#include <sys/sysctl.h>
++#include <sys/conf.h>
++#include <miscfs/devfs/devfs.h>
+ #include <string.h>
+ #include "nv_rtd3_policy.h"
++#include "nv_rtd3_activity.h"
+ 
+-static struct nv_rtd3 g_rtd3;
++#define RLOG(fmt, ...) do { kprintf("NVRM-xnu: RTD3 " fmt "\n", ##__VA_ARGS__); IOLog("NVRM-xnu: RTD3 " fmt "\n", ##__VA_ARGS__); } while (0)
++
++static int g_init, g_enabled, g_pg = -1;
+ static char g_res[96];
+-static int g_init;
+ 
+ static void nv_rtd3_init(void)
+ {
+     if (g_init) return;
+     g_init = 1;
+     uint32_t v = 0;
+-    g_rtd3.enabled = PE_parse_boot_argn("nvrtd3", &v, sizeof v) && v == 1;
+-    g_rtd3.have_resource = PE_parse_boot_argn("nvrtd3res", g_res, sizeof g_res) && g_res[0] == '\\';
+-    if (g_rtd3.enabled)
+-        kprintf("NVRM-xnu: RTD3 %s%s\n", g_rtd3.have_resource ? "resource " : "needs nvrtd3res=<ACPI path> to act", g_rtd3.have_resource ? g_res : "");
++    g_enabled = PE_parse_boot_argn("nvrtd3", &v, sizeof v) && v == 1;
++    uint32_t pg = 0;
++    if (PE_parse_boot_argn("nvrtd3pg", &pg, sizeof pg) && pg <= 2) g_pg = (int)pg;
++    if (!PE_parse_boot_argn("nvrtd3res", g_res, sizeof g_res) || g_res[0] != '\\') g_res[0] = 0;
+ }
+ 
+-static bool evalMethod(IOACPIPlatformDevice *acpi, const char *method)
++/* ---- /dev/nvrtd3: the lazy-device switch for sandboxed Metal clients -------------------------------------------------
++ * The Metal plugin defers its Vulkan device (so an idle app owns no GPU channel) when kern.bootargs has nvrtd3=1. Sandboxes
++ * that list the sysctls they allow refuse kern.bootargs: Chromium's GPU process (the Claude and Steam helpers) and
++ * Firefox's GPU and media processes (checked 2026-11-29 with their own profiles). All of them may stat any path, so NVRM
++ * publishes this node when nvrtd3=1 and the plugin looks for it when the sysctl is refused. Only its existence means
++ * anything: every operation on it fails with ENODEV. */
++static const struct cdevsw g_node_sw = {
++    eno_opcl, eno_opcl, eno_rdwrt, eno_rdwrt, eno_ioctl, eno_stop, eno_reset, nullptr,
++    eno_select, eno_mmap, eno_strat, eno_getc, eno_putc, 0
++};
++static int g_node_major = -1;
++static void *g_node;
++extern "C" void nv_rtd3_publish_node(void)
+ {
+-    // The firmware's power-resource methods are called only with nvrtd3=1 on the boot line, read here as well as by the
+-    // policy above: a method of this kind behaves differently on every board.
+-    { uint32_t on = 0; if (!PE_parse_boot_argn("nvrtd3", &on, sizeof on) || on != 1) return false; }
+-    char name[128];
+-    snprintf(name, sizeof name, "%s.%s", g_res, method);
++    nv_rtd3_init();
++    if (!g_enabled || g_node) return;
++    g_node_major = cdevsw_add(-1, &g_node_sw);
++    if (g_node_major < 0) { RLOG("no /dev/nvrtd3 (cdevsw_add failed): sandboxed Metal clients keep their Vulkan device"); return; }
++    g_node = devfs_make_node(makedev((unsigned)g_node_major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0444, "nvrtd3");
++    if (!g_node) {
++        cdevsw_remove(g_node_major, &g_node_sw); g_node_major = -1;
++        RLOG("no /dev/nvrtd3 (devfs_make_node failed): sandboxed Metal clients keep their Vulkan device");
++        return;
++    }
++    RLOG("/dev/nvrtd3 published (major %d): sandboxed Metal clients defer their Vulkan device too", g_node_major);
++}
++extern "C" void nv_rtd3_remove_node(void)
++{
++    if (g_node) { devfs_remove(g_node); g_node = nullptr; }
++    if (g_node_major >= 0) { cdevsw_remove(g_node_major, &g_node_sw); g_node_major = -1; }
++}
++
++/* ---- the platform power method ---------------------------------------------------------------------------------- */
++static bool evalPower(IOACPIPlatformDevice *acpi, bool on)
++{
++    // The firmware's methods are called only with nvrtd3=1 on the boot line, checked here as well: a method of this kind
++    // behaves differently on every board.
++    { uint32_t en = 0; if (!PE_parse_boot_argn("nvrtd3", &en, sizeof en) || en != 1) return false; }
++    if (!acpi) return false;
+     OSObject *o = nullptr;
+-    IOReturn r = acpi->evaluateObject(name, &o);
++    IOReturn r;
++    char name[128];
++    if (g_pg >= 0) {
++        snprintf(name, sizeof name, "\\_SB.PCI0.%s", on ? "PGON" : "PGOF");
++        OSNumber *arg = OSNumber::withNumber((unsigned long long)g_pg, 32);
++        OSObject *params[1] = { arg };
++        r = arg ? acpi->evaluateObject(name, &o, params, 1) : kIOReturnNoMemory;
++        OSSafeReleaseNULL(arg);
++        RLOG("%s(%d) -> 0x%x", name, g_pg, r);
++    } else if (g_res[0]) {
++        snprintf(name, sizeof name, "%s.%s", g_res, on ? "_ON" : "_OFF");
++        r = acpi->evaluateObject(name, &o);
++        RLOG("%s -> 0x%x", name, r);
++    } else {
++        return false;
++    }
+     OSSafeReleaseNULL(o);
+-    kprintf("NVRM-xnu: RTD3 %s -> 0x%x\n", name, r);
+     return r == kIOReturnSuccess;
+ }
++extern "C" int nv_rtd3_power_off(IOACPIPlatformDevice *acpi) { nv_rtd3_init(); return evalPower(acpi, false); }
++extern "C" int nv_rtd3_power_on(IOACPIPlatformDevice *acpi)  { nv_rtd3_init(); return evalPower(acpi, true); }
+ 
+-extern "C" int nv_rtd3_may_off(int rm_suspended, int heads_lit, int clients, unsigned idle_s)
+-{
+-    nv_rtd3_init();
+-    return nv_rtd3_may_power_off(&g_rtd3, rm_suspended, heads_lit, clients, idle_s);
+-}
++/* Kept for the upstream ABI: nothing calls these any more. */
++extern "C" int nv_rtd3_may_off(int, int, int, unsigned) { return 0; }
+ 
+-extern "C" int nv_rtd3_reachable(void) { nv_rtd3_init(); return nv_rtd3_gpu_reachable(&g_rtd3); }
++/* ---- state, published through sysctl --------------------------------------------------------------------------- */
++static struct nv_rtd3a_ops g_ops;
+ 
+-extern "C" int nv_rtd3_power_off(IOACPIPlatformDevice *acpi)
++static IOLock *g_lock;                /* serialises the monitor with the system-sleep hooks */
++static thread_call_t g_call;
++static volatile int g_stop;
++static int g_off, g_disabled, g_auto, g_off_req, g_wake_req;
++static int g_sys;   /* between the system-sleep hook and the system wake: the monitor stands still */
++static int g_state_pub = -1, g_idle_pub, g_chan_pub = -1, g_heads_pub, g_cycles, g_fails, g_off_ms, g_on_ms, g_off_total_s;
++static int g_idle_limit = 60;
++static unsigned g_idle;
++static uint64_t g_off_since;
++static char g_why[160] = "not armed";
++static char g_last_caller[32] = "";
++
++SYSCTL_INT(_debug, OID_AUTO, nvrtd3_state, CTLFLAG_RD | CTLFLAG_LOCKED, &g_state_pub, 0, "GPU power: 0 on, 1 off, 2 switching, -1 not armed/disabled");
++SYSCTL_INT(_debug, OID_AUTO, nvrtd3_auto, CTLFLAG_RW | CTLFLAG_LOCKED, &g_auto, 0, "1: power off by itself after nvrtd3_idle_limit quiet seconds");
++SYSCTL_INT(_debug, OID_AUTO, nvrtd3_idle_limit, CTLFLAG_RW | CTLFLAG_LOCKED, &g_idle_limit, 0, "quiet seconds before an automatic power-off");
++SYSCTL_INT(_debug, OID_AUTO, nvrtd3_off, CTLFLAG_RW | CTLFLAG_LOCKED, &g_off_req, 0, "write 1: power off now if nothing is busy");
++SYSCTL_INT(_debug, OID_AUTO, nvrtd3_wake, CTLFLAG_RW | CTLFLAG_LOCKED, &g_wake_req, 0, "write 1: power on now");
++SYSCTL_INT(_debug, OID_AUTO, nvrtd3_idle_s, CTLFLAG_RD | CTLFLAG_LOCKED, &g_idle_pub, 0, "quiet seconds so far");
++SYSCTL_INT(_debug, OID_AUTO, nvrtd3_channels, CTLFLAG_RD | CTLFLAG_LOCKED, &g_chan_pub, 0, "application-owned GPU channels at the last poll");
++SYSCTL_INT(_debug, OID_AUTO, nvrtd3_heads, CTLFLAG_RD | CTLFLAG_LOCKED, &g_heads_pub, 0, "lit NVIDIA displays at the last poll");
++SYSCTL_INT(_debug, OID_AUTO, nvrtd3_cycles, CTLFLAG_RD | CTLFLAG_LOCKED, &g_cycles, 0, "completed off/on cycles");
++SYSCTL_INT(_debug, OID_AUTO, nvrtd3_fails, CTLFLAG_RD | CTLFLAG_LOCKED, &g_fails, 0, "failed power-offs or power-ons");
++SYSCTL_INT(_debug, OID_AUTO, nvrtd3_off_ms, CTLFLAG_RD | CTLFLAG_LOCKED, &g_off_ms, 0, "last power-off took (ms)");
++SYSCTL_INT(_debug, OID_AUTO, nvrtd3_on_ms, CTLFLAG_RD | CTLFLAG_LOCKED, &g_on_ms, 0, "last power-on took (ms)");
++SYSCTL_INT(_debug, OID_AUTO, nvrtd3_off_total_s, CTLFLAG_RD | CTLFLAG_LOCKED, &g_off_total_s, 0, "seconds spent off this boot");
++SYSCTL_STRING(_debug, OID_AUTO, nvrtd3_why, CTLFLAG_RD | CTLFLAG_LOCKED, g_why, sizeof g_why, "last decision");
++SYSCTL_STRING(_debug, OID_AUTO, nvrtd3_last_caller, CTLFLAG_RD | CTLFLAG_LOCKED, g_last_caller, sizeof g_last_caller, "process of the last client RM call");
++static struct sysctl_oid *const g_oids[] = {
++    &sysctl__debug_nvrtd3_state, &sysctl__debug_nvrtd3_auto, &sysctl__debug_nvrtd3_idle_limit, &sysctl__debug_nvrtd3_off,
++    &sysctl__debug_nvrtd3_wake, &sysctl__debug_nvrtd3_idle_s, &sysctl__debug_nvrtd3_channels, &sysctl__debug_nvrtd3_heads,
++    &sysctl__debug_nvrtd3_cycles, &sysctl__debug_nvrtd3_fails, &sysctl__debug_nvrtd3_off_ms, &sysctl__debug_nvrtd3_on_ms,
++    &sysctl__debug_nvrtd3_off_total_s, &sysctl__debug_nvrtd3_why, &sysctl__debug_nvrtd3_last_caller,
++};
++extern "C" char *nv_rtd3_last_caller_buf(void) { return g_last_caller; }   /* NVRM.cpp fills it at the PM gate */
++
++static unsigned msSince(uint64_t t0)
+ {
+-    nv_rtd3_init();
+-    if (!acpi || !g_rtd3.enabled || !g_rtd3.have_resource || g_rtd3.state != NV_RTD3_ON) return 0;
+-    bool ok = evalMethod(acpi, "_OFF");
+-    nv_rtd3_off_done(&g_rtd3, ok);
+-    return ok;
++    uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
++    return (unsigned)(ns / 1000000ull);
+ }
++#define WHY(fmt, ...) snprintf(g_why, sizeof g_why, fmt, ##__VA_ARGS__)
+ 
+-extern "C" int nv_rtd3_power_on(IOACPIPlatformDevice *acpi)
++/* ---- the two transitions (g_lock held) -------------------------------------------------------------------------- */
++static void powerOffLocked(const char *reason)
+ {
+-    nv_rtd3_init();
+-    if (!acpi || g_rtd3.state != NV_RTD3_OFF) return 1;
+-    bool ok = evalMethod(acpi, "_ON");
+-    nv_rtd3_on_done(&g_rtd3, ok);
+-    return ok;
++    const uint64_t t0 = mach_absolute_time();
++    RLOG("powering the GPU off: %s", reason);
++    g_state_pub = 2;
++    g_ops.suspend(g_ops.ctx);
++    const int r = g_ops.cut(g_ops.ctx);
++    if (r == 1) {
++        g_off = 1; g_state_pub = 1; g_off_since = mach_absolute_time(); g_off_ms = (int)msSince(t0);
++        WHY("off since %s (took %d ms)", reason, g_off_ms);
++        RLOG("GPU powered off in %d ms", g_off_ms);
++        return;
++    }
++    g_ops.resume(g_ops.ctx);
++    g_state_pub = 0; g_fails++;
++    if (r == -2) { g_disabled = 1; g_state_pub = -1; WHY("disabled: the firmware method ran but the GPU kept power (see log)"); }
++    else WHY("power-off failed (the firmware method returned an error); GPU resumed");
++    RLOG("power-off %s; GPU resumed%s", r == -2 ? "declined by the firmware" : "failed", r == -2 ? ", RTD3 off for this boot" : "");
+ }
++static void powerOnLocked(const char *reason)
++{
++    const uint64_t t0 = mach_absolute_time();
++    RLOG("powering the GPU on: %s", reason);
++    g_state_pub = 2;
++    const int ok = g_ops.restore(g_ops.ctx);
++    g_ops.resume(g_ops.ctx);
++    g_off_total_s += (int)(msSince(g_off_since) / 1000u);
++    g_off = 0; g_idle = 0; g_cycles++;
++    g_on_ms = (int)msSince(t0);
++    g_state_pub = 0;
++    if (!ok) { g_fails++; g_disabled = 1; g_state_pub = -1; WHY("disabled: power-on failed (%s); GPU resumed as far as it could", reason); }
++    else WHY("on again for %s (took %d ms)", reason, g_on_ms);
++    RLOG("GPU %s in %d ms", ok ? "powered on and resumed" : "power-on FAILED, resume attempted", g_on_ms);
++}
+ 
+-/* ---- the monitor: a thread call that polls once a second while the GPU is on and four times a second while it is off,
+- * so the first client or framebuffer after power-off wakes it promptly (calls that arrive meanwhile wait at the RM gate
+- * the suspend closed). Armed by the driver once the adapter is up; does nothing unless nvrtd3=1. */
+-#include <kern/thread_call.h>
+-static thread_call_t g_call;
+-static struct nv_rtd3_ops g_ops;
+-static unsigned g_idle;
+-static volatile int g_stop;
+-
++/* ---- the monitor: once a second while on, four times a second while off ----------------------------------------- */
+ static void nv_rtd3_poll(thread_call_param_t, thread_call_param_t)
+ {
+     if (g_stop) return;
+-    const unsigned period_ms = g_rtd3.state == NV_RTD3_ON ? 1000 : 250;
+-    int r = nv_rtd3_tick(&g_rtd3, &g_ops, &g_idle, 1);
+-    if (r == NV_RTD3_TICK_POWERED_OFF) kprintf("NVRM-xnu: RTD3 GPU powered off after %u s idle\n", NV_RTD3_IDLE_SECONDS);
+-    else if (r == NV_RTD3_TICK_OFF_FAILED) kprintf("NVRM-xnu: RTD3 power-off failed, GPU resumed and left on\n");
+-    else if (r == NV_RTD3_TICK_WOKE) kprintf("NVRM-xnu: RTD3 GPU powered on for a client\n");
+-    else if (r == NV_RTD3_TICK_WAKE_FAILED) kprintf("NVRM-xnu: RTD3 power-on FAILED, the GPU stays unreachable\n");
++    IOLockLock(g_lock);
++    if (g_sys) WHY("waiting: system sleep or shutdown in progress");
++    else if (!g_disabled) {
++        if (!g_off) {
++            if (!g_ops.running(g_ops.ctx)) {
++                g_idle = 0; WHY("waiting: RM not running (bring-up, system sleep or lost)");
++            } else {
++                struct nv_rtd3a_in in = {};
++                in.heads_lit = g_ops.heads_lit(g_ops.ctx);
++                const int ch = g_ops.user_channels(g_ops.ctx);
++                in.user_channels = ch < 0 ? 1 : ch;
++                const uint64_t last = g_ops.last_call(g_ops.ctx);
++                in.recent_call = last && msSince(last) < 2000;
++                in.auto_on = g_auto; in.off_requested = g_off_req; in.idle_limit_s = g_idle_limit > 0 ? (unsigned)g_idle_limit : 0;
++                g_heads_pub = in.heads_lit; g_chan_pub = ch;
++                const int act = nv_rtd3a_decide(0, &g_idle, &in, 1);
++                g_idle_pub = (int)g_idle;
++                if (act == NV_RTD3A_POWER_OFF) {
++                    char r[64]; snprintf(r, sizeof r, g_off_req ? "request" : "%u quiet seconds", g_idle);
++                    g_off_req = 0;
++                    powerOffLocked(r);
++                } else if (nv_rtd3a_busy(&in)) {
++                    if (g_off_req) { g_off_req = 0; RLOG("off request refused: busy"); }
++                    WHY("on, busy: %d lit display(s), %d app channel(s)%s%s%s", in.heads_lit, ch, ch < 0 ? " (count failed)" : "",
++                        in.recent_call ? ", recent RM call by " : "", in.recent_call ? g_last_caller : "");
++                } else {
++                    WHY("on, quiet for %u s%s", g_idle, g_auto ? "" : " (manual: sysctl debug.nvrtd3_off=1)");
++                }
++            }
++        } else {
++            struct nv_rtd3a_in in = {};
++            in.waiters = g_ops.waiters(g_ops.ctx);
++            in.wake_requested = g_wake_req;
++            if (nv_rtd3a_decide(1, &g_idle, &in, 0) == NV_RTD3A_POWER_ON) {
++                char r[64]; snprintf(r, sizeof r, g_wake_req ? "request" : "%d waiting caller(s)", in.waiters);
++                g_wake_req = 0;
++                powerOnLocked(r);
++            }
++        }
++    }
++    if (g_wake_req && !g_off) g_wake_req = 0;
++    const unsigned period_ms = g_off ? 250 : 1000;
++    IOLockUnlock(g_lock);
+     uint64_t dl; clock_interval_to_deadline(period_ms, kMillisecondScale, &dl);
+     if (!g_stop) thread_call_enter_delayed(g_call, dl);
+ }
+ 
+-extern "C" void nv_rtd3_arm(const struct nv_rtd3_ops *ops)
++extern "C" int nv_rtd3a_arm_ops(const struct nv_rtd3a_ops *ops)
+ {
+     nv_rtd3_init();
+-    if (!g_rtd3.enabled || !g_rtd3.have_resource || g_call) return;
++    if (!g_enabled || g_call || !ops) return 0;
++    if (g_pg < 0 && !g_res[0]) { RLOG("nvrtd3=1 but neither nvrtd3pg=<n> nor nvrtd3res=<ACPI path> - not armed"); return 0; }
+     g_ops = *ops;
++    g_lock = IOLockAlloc();
++    if (!g_lock) return 0;
++    { uint32_t a = 0; g_auto = PE_parse_boot_argn("nvrtd3auto", &a, sizeof a) && a == 1; }
++    { uint32_t s = 0; if (PE_parse_boot_argn("nvrtd3idle", &s, sizeof s) && s >= 10 && s <= 3600) g_idle_limit = (int)s; }
++    for (struct sysctl_oid *o : g_oids) sysctl_register_oid(o);
++    // what the firmware's power method will look at (logged once; the method itself decides)
++    if (IOACPIPlatformDevice *acpi = (IOACPIPlatformDevice *)g_ops.acpi(g_ops.ctx)) {
++        UInt32 osys = 0xffffffff, sggp = 0xffffffff, skof = 0xffffffff;
++        acpi->evaluateInteger("\\OSYS", &osys); acpi->evaluateInteger("\\SGGP", &sggp); acpi->evaluateInteger("\\_SB.SKOF", &skof);
++        RLOG("firmware: OSYS 0x%x, SGGP %u, SKOF %u (PGOF needs SGGP 1 and SKOF 0)", osys, sggp, skof);
++    } else RLOG("no ACPI device found above the GPU - the power method cannot be called");
+     g_call = thread_call_allocate(nv_rtd3_poll, nullptr);
+-    if (!g_call) return;
++    if (!g_call) return 0;
++    g_state_pub = 0; WHY("armed");
+     uint64_t dl; clock_interval_to_deadline(1000, kMillisecondScale, &dl);
+     thread_call_enter_delayed(g_call, dl);
+-    kprintf("NVRM-xnu: RTD3 armed (idle %u s, resource %s)\n", NV_RTD3_IDLE_SECONDS, g_res);
++    RLOG("armed: %s, %s (idle limit %d s)", g_pg >= 0 ? "\\_SB.PCI0.PGOF/PGON" : g_res, g_auto ? "automatic" : "manual (sysctl debug.nvrtd3_off=1)", g_idle_limit);
++    return 1;
+ }
++/* The upstream entry point; NVRM.cpp now arms through nv_rtd3a_arm_ops. */
++extern "C" void nv_rtd3_arm(const struct nv_rtd3_ops *) {}
+ 
+ extern "C" void nv_rtd3_disarm(void)
+ {
+     g_stop = 1;
+-    // thread_call_cancel_wait is not exported to kexts (a kext that names it cannot be linked into the kernel collection):
+-    // cancel, and retry the free until a tick that was already running is out. The tick never re-arms once g_stop is set.
++    // thread_call_cancel_wait is not exported to kexts: cancel, and retry the free until a tick already running is out.
+     if (g_call) {
+         thread_call_cancel(g_call);
+         for (int i = 0; i < 100 && !thread_call_free(g_call); i++) { IOSleep(10); thread_call_cancel(g_call); }
+         g_call = nullptr;
++        for (struct sysctl_oid *o : g_oids) sysctl_unregister_oid(o);
+     }
+ }
+ 
+-/* System wake: the resource must be on before the driver's own resume touches the GPU. */
++/* System sleep (setPowerState 0), before the driver's own sleep path: a GPU switched off by RTD3 gets its slot powered
++ * and its PCI state back, so IOPCIFamily saves a live device; RM stays in standby and the system wake resumes it. */
++extern "C" void nv_rtd3_before_system_sleep(void)
++{
++    if (!g_lock) return;
++    IOLockLock(g_lock);
++    g_sys = 1;   // until nv_rtd3_before_system_resume: the driver's own sleep path owns the GPU now
++    if (g_off) {
++        RLOG("system sleep while the GPU is off: powering the slot back (RM stays in standby until the system wake)");
++        const int ok = g_ops.restore(g_ops.ctx);
++        g_off_total_s += (int)(msSince(g_off_since) / 1000u);
++        g_off = 0; g_idle = 0; g_state_pub = 0;
++        if (!ok) { g_fails++; g_disabled = 1; g_state_pub = -1; WHY("disabled: slot power-on before system sleep failed"); }
++        else WHY("on again for system sleep");
++    }
++    IOLockUnlock(g_lock);
++}
++/* System wake (setPowerState on), before the driver resumes: nothing should be off here any more, but never resume RM
++ * on a dark slot. */
+ extern "C" int nv_rtd3_before_system_resume(void)
+ {
+-    if (g_rtd3.state != NV_RTD3_OFF) return 1;
+-    int ok = g_ops.acpi_on ? g_ops.acpi_on(g_ops.ctx) : 0;
+-    nv_rtd3_on_done(&g_rtd3, ok);
+-    g_idle = 0;
++    if (!g_lock) return 1;
++    IOLockLock(g_lock);
++    g_sys = 0;   // the monitor acts again once gpuResume has the RM running (it checks that itself)
++    int ok = 1;
++    if (g_off) {
++        ok = g_ops.restore(g_ops.ctx);
++        g_off = 0; g_idle = 0; g_state_pub = ok ? 0 : -1;
++        if (!ok) { g_fails++; g_disabled = 1; }
++    }
++    IOLockUnlock(g_lock);
+     return ok;
+ }
++extern "C" int nv_rtd3_reachable(void) { return !g_off; }
+diff -ruN a/nv_rtd3_activity.h b/nv_rtd3_activity.h
+--- a/nv_rtd3_activity.h	1970-01-01 01:00:00
++++ b/nv_rtd3_activity.h	2026-11-29 09:12:47
+@@ -0,0 +1,60 @@
++/*
++ * nvrtd3 (NvidiaTuringDriver/tools/nvrtd3, 2026-11-27) - when the runtime power-off switches the GPU off and back on.
++ * A pure function so a host test runs the same decisions as the kext (tools/nvrtd3/test_activity.c).
++ *
++ * Why not nv_rtd3_policy.h's "no clients": on macOS every GUI process opens every GPU (IOAccelerator clients, RM bridges),
++ * so that count never reaches zero. What makes a power cut unsafe is a doorbell rung while the GPU has no power, and only
++ * a process that owns a GPU channel can ring one (with the lazy Metal plugin, processes that only see the card own none).
++ * So the GPU counts as busy while: an NVIDIA display is lit, any application owns a channel, or a client called into RM
++ * within the last couple of seconds. Off, it comes back as soon as anything waits for it: a client call parked at the
++ * closed PM gate, an NVKMS caller waiting for the resume, a lit display, or a request (sysctl).
++ */
++#pragma once
++#include <stdint.h>
++
++/* What the monitor (nv_rtd3.cpp) needs from the driver (NVRM.cpp). */
++struct nv_rtd3a_ops {
++    void *ctx;
++    int  (*running)(void *);          /* the RM is up and not in system sleep or lost */
++    int  (*heads_lit)(void *);        /* NVIDIA framebuffers with a display attached */
++    int  (*user_channels)(void *);    /* application-owned GPU channels; < 0: could not tell (counts as busy) */
++    int  (*waiters)(void *);          /* callers waiting at the PM gate or in NVKMS */
++    uint64_t (*last_call)(void *);    /* mach_absolute_time of the last client RM call, 0 = none */
++    void *(*acpi)(void *);            /* IOACPIPlatformDevice * to evaluate the power methods on */
++    void (*suspend)(void *);          /* the driver's system-sleep path */
++    int  (*cut)(void *);              /* save PCI state, power method off, check the slot is dark: 1 ok, 0 failed, -2 declined */
++    int  (*restore)(void *);          /* power method on, wait for the card, restore PCI state: 1 ok */
++    void (*resume)(void *);           /* the driver's wake path (always run: on failure it marks the GPU lost, never hangs) */
++};
++
++struct nv_rtd3a_in {
++    int heads_lit;        /* NVIDIA framebuffers with a display attached */
++    int user_channels;    /* GPU channels owned by applications (RM privilege below kernel) */
++    int recent_call;      /* a client call went into RM within the last couple of seconds */
++    int waiters;          /* callers parked at the PM gate or in NVKMS, waiting for the GPU (only meaningful while off) */
++    int auto_on;          /* power off by itself after idle_limit_s quiet seconds */
++    int off_requested;    /* sysctl: power off now if nothing is busy */
++    int wake_requested;   /* sysctl: power on now */
++    unsigned idle_limit_s;
++};
++
++enum { NV_RTD3A_NONE = 0, NV_RTD3A_POWER_OFF = 1, NV_RTD3A_POWER_ON = 2 };
++
++static inline int nv_rtd3a_busy(const struct nv_rtd3a_in *in)
++{
++    return in->heads_lit > 0 || in->user_channels > 0 || in->recent_call;
++}
++
++/* One poll. *idle_s counts quiet seconds while the GPU is on (reset by anything busy); period_s is what this poll stands for. */
++static inline int nv_rtd3a_decide(int is_off, unsigned *idle_s, const struct nv_rtd3a_in *in, unsigned period_s)
++{
++    if (!is_off) {
++        if (nv_rtd3a_busy(in)) { *idle_s = 0; return NV_RTD3A_NONE; }
++        *idle_s += period_s;
++        if (in->off_requested) return NV_RTD3A_POWER_OFF;
++        if (in->auto_on && in->idle_limit_s && *idle_s >= in->idle_limit_s) return NV_RTD3A_POWER_OFF;
++        return NV_RTD3A_NONE;
++    }
++    if (in->waiters > 0 || in->wake_requested || in->heads_lit > 0) return NV_RTD3A_POWER_ON;
++    return NV_RTD3A_NONE;
++}
+diff -ruN a/nvrm_pmgr.c b/nvrm_pmgr.c
+--- a/nvrm_pmgr.c	2026-11-29 09:12:46
++++ b/nvrm_pmgr.c	2026-11-29 09:12:47
+@@ -62,3 +62,53 @@
+     NV_EXIT_RM_RUNTIME(sp, fp);
+     return st;
+ }
++
++/* ---- nvrtd3 (NvidiaTuringDriver/tools/nvrtd3, 2026-11-27): how many GPU channels belong to applications ------------------
++ * The runtime power-off (nv_rtd3.cpp) may switch the GPU off only while no application owns a channel: a channel's doorbell
++ * is mapped into its process, and a doorbell rung while the GPU has no power is lost. The RM's own channels (kernel
++ * privilege) do not count. Same locking as nvrm_pmgr_configure_tgp above. Only reads RM's channel list. */
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wsign-conversion"
++#pragma clang diagnostic ignored "-Wimplicit-int-conversion"
++#pragma clang diagnostic ignored "-Wshorten-64-to-32"
++#include "kernel/gpu/fifo/kernel_fifo.h"
++#include "kernel/gpu/fifo/kernel_channel.h"
++#pragma clang diagnostic pop
++
++NV_STATUS nvrm_rtd3_user_channels(nv_state_t *nv, NvU32 *pUser, NvU32 *pAll);
++
++NV_STATUS nvrm_rtd3_user_channels(nv_state_t *nv, NvU32 *pUser, NvU32 *pAll)
++{
++    THREAD_STATE_NODE threadState;
++    NV_STATUS st;
++    void *fp;
++    nvidia_stack_t *sp = NULL;
++    OBJGPU *pGpu = nv ? NV_GET_NV_PRIV_PGPU(nv) : NULL;
++    NvU32 user = 0, all = 0;
++
++    if (pGpu == NULL || pUser == NULL || pAll == NULL) return NV_ERR_INVALID_ARGUMENT;
++    NV_ENTER_RM_RUNTIME(sp, fp);
++    threadStateInit(&threadState, THREAD_STATE_FLAGS_NONE);
++    if ((st = rmapiLockAcquire(API_LOCK_FLAGS_NONE, RM_LOCK_MODULES_OSAPI)) == NV_OK) {
++        if ((st = rmDeviceGpuLocksAcquire(pGpu, GPUS_LOCK_FLAGS_NONE, RM_LOCK_MODULES_OSAPI)) == NV_OK) {
++            KernelFifo *pKernelFifo = GPU_GET_KERNEL_FIFO(pGpu);
++            if (pKernelFifo == NULL) {
++                st = NV_ERR_INVALID_STATE;
++            } else {
++                CHANNEL_ITERATOR it;
++                KernelChannel *pKernelChannel = NULL;
++                kfifoGetChannelIterator(pGpu, pKernelFifo, &it, INVALID_RUNLIST_ID);
++                while (kfifoGetNextKernelChannel(pGpu, pKernelFifo, &it, &pKernelChannel) == NV_OK) {
++                    all++;
++                    if (pKernelChannel->privilegeLevel < RS_PRIV_LEVEL_KERNEL) user++;
++                }
++            }
++            rmDeviceGpuLocksRelease(pGpu, GPUS_LOCK_FLAGS_NONE, NULL);
++        }
++        rmapiLockRelease();
++    }
++    threadStateFree(&threadState, THREAD_STATE_FLAGS_NONE);
++    NV_EXIT_RM_RUNTIME(sp, fp);
++    *pUser = user; *pAll = all;
++    return st;
++}
+diff -ruN a/os-nvkms-xnu.cpp b/os-nvkms-xnu.cpp
+--- a/os-nvkms-xnu.cpp	2026-11-29 09:12:46
++++ b/os-nvkms-xnu.cpp	2026-11-29 09:12:47
+@@ -47,6 +47,7 @@
+ // of a GPU that lost power spins in nvEvoMakeRoom forever.
+ enum { kKmsPmRunning = 0, kKmsPmSuspended = 1, kKmsPmLost = 2 };
+ static int gKmsPmState = kKmsPmRunning;
++static volatile int gKmsPmWaiters;   // callers asleep in kms_pm_wait_locked (nvrtd3)
+ static const uint32_t kKmsPmWaitMs = 30000;
+ static const char *const kKmsPmName[] = { "running", "suspended", "lost" };
+ 
+@@ -58,13 +59,17 @@
+     if (tryOnly || gKmsPmState == kKmsPmLost) return false;
+     uint64_t deadline = 0;
+     if (waitMs) clock_interval_to_deadline(waitMs, kMillisecondScale, &deadline);
++    gKmsPmWaiters++;   // nvrtd3: a runtime power-off (nv_rtd3.cpp) powers the GPU back on for whoever waits here
+     while (gKmsPmState == kKmsPmSuspended) {
+         int wr = waitMs ? IOLockSleepDeadline(gKmsLock, &gKmsPmState, deadline, THREAD_UNINT)
+                         : IOLockSleep(gKmsLock, &gKmsPmState, THREAD_UNINT);
+         if (wr == THREAD_TIMED_OUT) break;
+     }
++    gKmsPmWaiters--;
+     return gKmsPmState == kKmsPmRunning;
+ }
++// nvrtd3: how many NVKMS callers are waiting for the GPU to come back (read without the lock: a hint, polled)
++extern "C" int nvkms_xnu_pm_waiters(void) { return gKmsPmWaiters; }
+ 
+ struct nvkms_per_open {
+     void *data;

@@ -1,0 +1,301 @@
+--- a/nvrm-fb.cpp
++++ b/nvrm-fb.cpp
+@@ -879,6 +879,25 @@
+     struct NvKmsKapiSurface *fFrontSurf = nullptr;
+     static inline volatile SInt32 sFlipLatched[8] = {};
+     bool flipToMemory(struct NvKmsKapiMemory *mem, unsigned w, unsigned h, unsigned pitch, int *rcOut, bool pure = false, UInt64 cookie = 0);
++    // Copy-path double buffer (debug.nvrmfb_dblbuf / boot-arg nvfbdblbuf=1; P15 local change). Without zero-copy flips the
++    // accelerator copies every frame into the buffer the panel is scanning, so the panel shows the top of one frame over the
++    // bottom of the last: tearing. Turing has no NVKMS vblank interrupt (nvEvoC5 SetupVBlankRgSemaphoreInterrupt is NULL),
++    // so the copy cannot be timed to the scan-out either. With this on, nvScanoutInfo points the copy at a buffer the panel
++    // is NOT showing, and that buffer is flipped on at vblank (minPresentInterval 1) when the next copy starts or
++    // gDblBufFlushUs after this one started, whichever comes first. fSurf/fMem/fPhys (A) stay what every other path knows;
++    // the second buffer (B) lives only here, inside A's allocation. Any failure answers A exactly as before.
++    IOLock *fDbLock = nullptr;
++    struct NvKmsKapiSurface *fDbSurf = nullptr;   // B: a surface in fMem at fDbOff, written through fKva + fDbOff
++    void *fDbKva = nullptr; NvU64 fDbOff = 0; NvU32 fDbW = 0, fDbH = 0, fDbPitch = 0;
++    int fDbHanded = -1;             // the buffer the last answer told the accelerator to write: 0 = A, 1 = B, -1 none
++    uint64_t fDbHandedAt = 0;
++    unsigned fDbAllocTries = 0, fDbFlipLogs = 0;
++    thread_call_t fDbFlushCall = nullptr;
++    bool dbEnsure();
++    void dbRelease();
++    bool dbFlip(int which);
++    bool dbScanoutInfo(struct NVRMVramRequest *r);
++    static void dbFlushFire(thread_call_param_t p0, thread_call_param_t);
+     bool fSubmissionSeen = false, fSubmissionFaulted = false;
+     // When the tracked flip was committed, so a flip still pending can be told late (another period will do) from
+     // stuck (kFlipStuckUs since its submit, the head is faulted).
+@@ -3447,6 +3466,8 @@
+     }
+     fFlipCacheLock = IOSimpleLockAlloc();
+     if (!fFlipCacheLock) return false;
++    fDbLock = IOLockAlloc();                       // none: the copy path stays single-buffered (dbScanoutInfo checks)
++    if (fDbLock) fDbFlushCall = nvrmfbCall(dbFlushFire, this);
+     struct NVRMDisplayPointers displayPtrs = {};
+     displayPtrs.version = NVRM_DISPLAY_PTRS_ABI_VERSION;
+     {
+@@ -3612,7 +3633,7 @@
+         if (sl) IORecursiveLockUnlock(sl);
+         if (mine) release();
+     }
+-    thread_call_t *calls[] = {&fHwVblCall, &fReflip, &fGpuWake, &fBars, &fVblTimer, &fSampler, &fHeadProbe, &fCursorCall, &fConnectNotify, &fAudioCall};
++    thread_call_t *calls[] = {&fHwVblCall, &fReflip, &fGpuWake, &fBars, &fVblTimer, &fSampler, &fHeadProbe, &fCursorCall, &fConnectNotify, &fAudioCall, &fDbFlushCall};
+     for (unsigned i = 0; i < sizeof calls / sizeof calls[0]; ++i) {
+         thread_call_t call = *calls[i];
+         if (!call) continue;
+@@ -3703,6 +3724,7 @@
+ {
+     if (fFlipCacheLock) { IOSimpleLockFree(fFlipCacheLock); fFlipCacheLock = nullptr; }
+     if (fCurStateLock) { IOSimpleLockFree(fCurStateLock); fCurStateLock = nullptr; }
++    if (fDbLock) { IOLockFree(fDbLock); fDbLock = nullptr; }
+     fConsKva = nullptr; OSSafeReleaseNULL(fConsMap); OSSafeReleaseNULL(fConsMem);
+     OSSafeReleaseNULL(fPxMap);
+     super::free();
+@@ -4006,6 +4028,19 @@
+     // above stay those of the mode list
+     fModesAllocSize = fAllocSize > fSize ? fAllocSize : fSize;   // what the mode list alone asks for
+     fAllocSize = nvrmfb_scanout_reserve_for(fAllocSize, fSize, pitchAlign, fBarLen, gNDpy > 0 ? (unsigned)gNDpy : 1u);
++    // P15 copy-path double buffer (boot-arg nvfbdblbuf=1): reserve two 3440x1440 frames, so the back buffer can sit in
++    // this allocation behind the front one (dbEnsure). A separate back buffer needs its own BAR1 mapping, which the accel
++    // budget has already taken by the time it is asked for (2026-12-05: mapMemory failed, "can't alloc VA space").
++    // Counted in gVramDisplayBytes like the rest of the scanout, so the accel budget shrinks by the extra ~7 MB.
++    { uint32_t db = 0;
++      if (PE_parse_boot_argn("nvfbdblbuf", &db, sizeof db) && db) {
++          const unsigned long long two = 2 * nvrmfb_scanout_bytes(3440, 1440, pitchAlign);
++          if (two > fAllocSize) {
++              FBLOG("dblbuf: scanout reserve %llu KB -> %llu KB (two 3440x1440 frames, boot-arg nvfbdblbuf)",
++                    (unsigned long long)(fAllocSize >> 10), two >> 10);
++              fAllocSize = two;
++          }
++      } }
+ }
+ // Users on HDMI and DisplayPort (RTX 3050/3060/4060, 144-240 Hz panels) saw only 60 Hz: macOS's EDID parse handed
+ // validateDetailedTiming nothing above 60 Hz for those panels, while NVKMS parses the same EDID (CTA-861 and DisplayID
+@@ -5001,6 +5036,18 @@
+ SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_flip_us_sum, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gFlipUsSum, "microseconds spent in pure-flip applyModeSetConfig");
+ SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_flip_n, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gFlipN, "pure flips timed");
+ SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_flip_us_max, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gFlipUsMax, "the slowest pure flip, us");
++// Copy-path double buffer (see fDbLock). Off unless `sysctl -w debug.nvrmfb_dblbuf=1` or boot-arg nvfbdblbuf=2; 0 puts A
++// back on the panel at the next copied frame and drops B. nvfbdblbuf=1 (or 2) reserves the room for B at boot.
++static int gDblBuf = 0, gDblBufFlushUs = 12000;
++static SInt64 gDbFrames, gDbFlipsNext, gDbFlipsTimer, gDbFlipFails, gDbAllocFails, gDbFlipUsMax;
++SYSCTL_INT(_debug, OID_AUTO, nvrmfb_dblbuf, CTLFLAG_RW | CTLFLAG_LOCKED, &gDblBuf, 0, "1 = copied frames go to a back buffer flipped on at vblank (no tearing on the copy path)");
++SYSCTL_INT(_debug, OID_AUTO, nvrmfb_dblbuf_flush_us, CTLFLAG_RW | CTLFLAG_LOCKED, &gDblBufFlushUs, 0, "a copied frame with no next frame is flipped on this long after its copy started (us, min 1000)");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_frames, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbFrames, "copies pointed at a back buffer");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_flips_next, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbFlipsNext, "back buffers flipped on when the next copy started");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_flips_timer, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbFlipsTimer, "back buffers flipped on by the flush timer");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_flip_fails, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbFlipFails, "back-buffer flips NVKMS did not accept");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_alloc_fails, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbAllocFails, "back buffers that could not be set up (allocation too small, or createSurface refused)");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_flip_us_max, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbFlipUsMax, "longest back-buffer flip including its wait for vblank, us");
+ static bool gFbSysctl = false;
+ void nvrmfbColorChanged(bool needsModeset);
+ static int nvrmfbColorSysctl SYSCTL_HANDLER_ARGS
+@@ -5033,6 +5080,11 @@
+     sysctl_register_oid(&sysctl__debug_nvrmfb_flip_interval); sysctl_register_oid(&sysctl__debug_nvrmfb_flip_us_sum);
+     sysctl_register_oid(&sysctl__debug_nvrmfb_flip_n); sysctl_register_oid(&sysctl__debug_nvrmfb_flip_us_max);
+     sysctl_register_oid(&sysctl__debug_nvrmfb_flip_lean);
++    { int v = 0; if (PE_parse_boot_argn("nvfbdblbuf", &v, sizeof v)) gDblBuf = v >= 2 ? 1 : 0; }   // 1 = reserve only
++    sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf); sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_flush_us);
++    sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_frames); sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_flips_next);
++    sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_flips_timer); sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_flip_fails);
++    sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_alloc_fails); sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_flip_us_max);
+     sysctl_register_oid(&sysctl__debug_nvrmfb_flip_latch); sysctl_register_oid(&sysctl__debug_nvrmfb_flip_latch_waits);
+     sysctl_register_oid(&sysctl__debug_nvrmfb_flip_latch_timeouts); sysctl_register_oid(&sysctl__debug_nvrmfb_flip_latch_max_us);
+     sysctl_register_oid(&sysctl__debug_nvrmfb_flip_latch_late); sysctl_register_oid(&sysctl__debug_nvrmfb_flip_latch_deferred); sysctl_register_oid(&sysctl__debug_nvrmfb_flip_latch_auto);
+@@ -5268,6 +5320,7 @@
+             return kIOReturnSuccess;
+         }
+         if (!fPhys || !fKva || !fPitch || !fH) { FBLOG("nvScanoutInfo: no scanout yet"); return kIOReturnNotReady; }
++        if (dbScanoutInfo(r)) return kIOReturnSuccess;   // copy-path double buffer; false = answer A as always
+         r->phys       = fPhys;
+         r->kva        = fKva;
+         r->actualSize = (unsigned long long)fPitch * fH;
+@@ -5445,10 +5498,187 @@
+     if (accepted && mem && OSCompareAndSwap(1, 0, &fServerFresh) && (fTransform || fCurTransform) && fConnect.proc) {
+         FBLOG("fb%u first WindowServer frame on a rotated head (0x%x): connect change", fIndex, (unsigned)fCurTransform);
+         fConnect.proc(fConnect.target, fConnect.ref);
++    }
++    return accepted;
++}
++
++// ---- copy-path double buffer (fDbLock) -------------------------------------------------------------------------------
++// Back buffer B for the current mode: a second surface inside the scan-out allocation, right behind A's frame (64 KB
++// aligned), written through A's own kernel mapping. Needs an allocation of two frames (boot-arg nvfbdblbuf=1 reserves
++// them); one try per geometry. A B left from another geometry is dropped once it is off the panel. fDbLock held.
++bool NVRMNVDAFramebuffer::dbEnsure()
++{
++    if (fProxy || !fKms || !fDev || !fMem || !fSurf || !fKva || fScan30 || !fW || !fH || !fPitch || !fModeSet
++        || fHeadSlept || fConsoleAperture || fSubmissionFaulted) return false;
++    if (fDbSurf && (fDbW != fW || fDbH != fH || fDbPitch != fPitch)) {
++        if (fFrontSurf == fDbSurf) return false;     // still on the panel: dropped after something else is
++        dbRelease();
++        if (fDbSurf) return false;                   // gate busy, not dropped: the old-size B must not be handed out
++        fDbAllocTries = 0;
++    }
++    if (fDbSurf) return true;
++    if (fDbAllocTries >= 1) return false;
++    const NvU64 frame = (NvU64)fPitch * fH, off = (frame + 0xffffull) & ~0xffffull;
++    if (off + frame > fMemBytes) {
++        fDbAllocTries++;
++        OSAddAtomic64(1, &gDbAllocFails);
++        FBLOG("dblbuf: fb%u the scanout allocation holds %llu KB, two %ux%u frames need %llu KB -- boot with nvfbdblbuf=1 "
++              "to reserve them; frames are copied onto the panel directly", fIndex, (unsigned long long)(fMemBytes >> 10),
++              fW, fH, (unsigned long long)((off + frame) >> 10));
++        return false;
++    }
++    NVRMBoundedGate gate(20); if (!gate.held()) return false;   // surfaces are made under the gate; busy: next frame
++    fDbAllocTries++;
++    struct NvKmsKapiCreateSurfaceParams sp = {};
++    sp.planes[0].memory = fMem; sp.planes[0].offset = (NvU32)off; sp.planes[0].pitch = fPitch;   // off < 4 GB (checked against fMemBytes)
++    sp.width = fW; sp.height = fH; sp.format = NvKmsSurfaceMemoryFormatX8R8G8B8;
++    struct NvKmsKapiSurface *s = fKms->createSurface(fDev, &sp);
++    if (!s) {
++        OSAddAtomic64(1, &gDbAllocFails);
++        FBLOG("dblbuf: fb%u createSurface %ux%u pitch %u at +%llu KB failed -- frames are copied onto the panel directly",
++              fIndex, fW, fH, fPitch, (unsigned long long)(off >> 10));
++        return false;
++    }
++    void *kva = (void *)((uint8_t *)fKva + off);
++    // black, not whatever the memory held: a copy that fails after nvScanoutInfo (size check) leaves B as it was
++    bzero(kva, (size_t)frame);
++    fDbSurf = s; fDbKva = kva; fDbOff = off; fDbW = fW; fDbH = fH; fDbPitch = fPitch;
++    FBLOG("dblbuf: fb%u back buffer %ux%u pitch %u at +%llu KB of the %llu KB scanout -- copied frames reach the panel "
++          "by a vblank flip", fIndex, fW, fH, fPitch, (unsigned long long)(off >> 10), (unsigned long long)(fMemBytes >> 10));
++    return true;
++}
++
++// Drops B (its surface; the memory is A's). The caller has made sure it is not on the panel (fFrontSurf moves only when a
++// flip has completed). fDbLock held.
++void NVRMNVDAFramebuffer::dbRelease()
++{
++    if (!fDbSurf) return;
++    NVRMBoundedGate gate(20); if (!gate.held()) return;        // busy: dropped at a later frame
++    fKms->destroySurface(fDev, fDbSurf);
++    FBLOG("dblbuf: fb%u back buffer dropped", fIndex);
++    fDbSurf = nullptr; fDbKva = nullptr; fDbOff = 0; fDbW = fDbH = fDbPitch = 0;
++    if (fDbHanded == 1) fDbHanded = -1;
++}
++
++// Puts A (0) or B (1) on the panel at the next vblank, the way flipToMemory's pure flip does; below 143 Hz submitConfig
++// waits for the flip to complete, so the buffer that was on the panel is free when this returns. fDbLock held.
++bool NVRMNVDAFramebuffer::dbFlip(int which)
++{
++    struct NvKmsKapiSurface *surf = which ? fDbSurf : fSurf;
++    // Bounded: this runs on WindowServer's transaction thread, and the gate is held across mode changes that can wait on
++    // that same thread. A busy gate skips this flip; the caller then overwrites the same back buffer with the next frame.
++    NVRMBoundedGate gate(20); if (!gate.held() || fSubmissionFaulted) return false;
++    if (!surf || !fKms || !fDev || fHeadSlept || !fModeSet) return false;
++    struct NvKmsKapiRequestedModeSetConfig *cfg =
++        (struct NvKmsKapiRequestedModeSetConfig *)IOMalloc(sizeof *cfg);
++    struct NvKmsKapiModeSetReplyConfig *rep =
++        (struct NvKmsKapiModeSetReplyConfig *)IOMalloc(sizeof *rep);
++    if (!cfg || !rep) { if (cfg) IOFree(cfg, sizeof *cfg); if (rep) IOFree(rep, sizeof *rep); return false; }
++    nvu_zero(cfg, sizeof *cfg); nvu_zero(rep, sizeof *rep);
++    cfg->headsMask = 1u << fHead;
++    struct NvKmsKapiHeadRequestedConfig *hr = &cfg->headRequestedConfig[fHead];
++    nvrmHeadConfigBaseline(hr);
++    hr->modeSetConfig.bActive = NV_TRUE;
++    hr->modeSetConfig.numDisplays = 1;
++    hr->modeSetConfig.displays[0] = fDisplay;
++    hr->modeSetConfig.mode = fMode;
++    const bool lean = gFlipLean != 0;
++    if (lean) {
++        hr->flags.olutFpNormScaleChanged = NV_FALSE;
++        for (unsigned i = 0; i < NVKMS_KAPI_LAYER_MAX; i++) hr->layerRequestedConfig[i].flags.cscChanged = NV_FALSE;
+     }
++    struct NvKmsKapiLayerRequestedConfig *lr = &hr->layerRequestedConfig[NVKMS_KAPI_LAYER_PRIMARY_IDX];
++    lr->config.surface = surf;
++    lr->config.srcWidth = (NvU16)fW; lr->config.srcHeight = (NvU16)fH;
++    lr->config.dstWidth = (NvU16)fRasterW; lr->config.dstHeight = (NvU16)fRasterH;
++    lr->config.compParams.compMode = NVKMS_COMPOSITION_BLENDING_MODE_OPAQUE;
++    lr->config.minPresentInterval = 1;
++    lr->config.tearing = NV_FALSE;
++    lr->flags.surfaceChanged = NV_TRUE;
++    if (!lean)
++        lr->flags.srcXYChanged = lr->flags.srcWHChanged = lr->flags.dstXYChanged = lr->flags.dstWHChanged = NV_TRUE;
++    const uint64_t t0 = mach_absolute_time();
++    NvBool ok = submitConfig(cfg, rep, NV_TRUE, false, false, true);
++    uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
++    const SInt64 us = (SInt64)(ns / 1000);
++    if (us > gDbFlipUsMax) gDbFlipUsMax = us;
++    const int rc = (int)rep->flipResult;
++    IOFree(cfg, sizeof *cfg); IOFree(rep, sizeof *rep);
++    const bool accepted = ok && rc == NV_KMS_FLIP_RESULT_SUCCESS;
++    if (accepted) fFrontSurf = surf;
++    else OSAddAtomic64(1, &gDbFlipFails);
++    if (fDbFlipLogs < 6 || !accepted) {
++        if (fDbFlipLogs < 40) { fDbFlipLogs++;
++            FBLOG("dblbuf: fb%u flip to %c -> ok %u rc %d in %lld us", fIndex, which ? 'B' : 'A', (unsigned)ok, rc, (long long)us); }
++    }
+     return accepted;
+ }
+ 
++// nvScanoutInfo with the double buffer: true = r describes where the accelerator writes this frame. phys/handle stay A's
++// (initFramebufferResource builds the framebuffer resource from phys and keeps it; only the copy uses kva). Each call
++// starts a copy, so the copy the previous answer started has finished and its buffer goes on the panel first.
++bool NVRMNVDAFramebuffer::dbScanoutInfo(struct NVRMVramRequest *r)
++{
++    if (!fDbLock || (!gDblBuf && !fDbSurf)) return false;
++    IOLockLock(fDbLock);
++    const bool on = gDblBuf && dbEnsure();
++    if (fDbHanded >= 0) {
++        const int h = fDbHanded; fDbHanded = -1;
++        struct NvKmsKapiSurface *hs = h ? fDbSurf : fSurf;
++        if (hs && hs != fFrontSurf && dbFlip(h)) OSAddAtomic64(1, &gDbFlipsNext);
++    }
++    if (!on) {
++        // off, or no usable B: A goes back on the panel and the caller answers A as always
++        if (fDbSurf && fFrontSurf == fDbSurf && !dbFlip(0)) {
++            // A could not go back (head asleep, gate busy, submissions faulted): B is what the panel shows, so the copy
++            // keeps going there rather than into an A nobody sees -- but only while B is this mode's size.
++            if (fDbW == fW && fDbH == fH && fDbPitch == fPitch) {
++                r->phys = fPhys; r->kva = fDbKva; r->actualSize = (unsigned long long)fPitch * fH;
++                r->width = fW; r->height = fH; r->pitch = fPitch; r->handle = fMem; r->flags = 0;
++                IOLockUnlock(fDbLock);
++                return true;
++            }
++        }
++        if (fDbSurf && fFrontSurf != fDbSurf && !gDblBuf) dbRelease();
++        IOLockUnlock(fDbLock);
++        return false;
++    }
++    const int back = fFrontSurf == fDbSurf ? 0 : 1;
++    r->phys       = fPhys;
++    r->kva        = back ? fDbKva : fKva;
++    r->actualSize = (unsigned long long)fPitch * fH;
++    r->width = fW; r->height = fH; r->pitch = fPitch;
++    r->handle = fMem;
++    r->flags = 0;
++    fDbHanded = back;
++    clock_get_uptime(&fDbHandedAt);
++    OSAddAtomic64(1, &gDbFrames);
++    uint64_t d = 0;
++    nanoseconds_to_absolutetime((uint64_t)(gDblBufFlushUs < 1000 ? 1000 : gDblBufFlushUs) * 1000ull, &d);
++    scheduleCall(fDbFlushCall, fDbHandedAt + d);
++    IOLockUnlock(fDbLock);
++    return true;
++}
++
++// A copied frame that no next frame follows (the desktop went quiet) is flipped on here, gDblBufFlushUs after its copy
++// started. A newer answer re-arms this call, so it only acts when the last answer is old enough.
++void NVRMNVDAFramebuffer::dbFlushFire(thread_call_param_t p0, thread_call_param_t)
++{
++    NVRMNVDAFramebuffer *me = (NVRMNVDAFramebuffer *)p0;
++    NVRMCallReference callReference(me);
++    if (OSAddAtomic(0, &me->fStopping) || !me->fDbLock) return;
++    IOLockLock(me->fDbLock);
++    uint64_t now = 0, due = 0; clock_get_uptime(&now);
++    const uint64_t us = (uint64_t)(gDblBufFlushUs < 1000 ? 1000 : gDblBufFlushUs);
++    nanoseconds_to_absolutetime((us - 500) * 1000ull, &due);
++    if (me->fDbHanded >= 0 && now - me->fDbHandedAt >= due) {
++        const int h = me->fDbHanded; me->fDbHanded = -1;
++        struct NvKmsKapiSurface *hs = h ? me->fDbSurf : me->fSurf;
++        if (hs && hs != me->fFrontSurf && me->dbFlip(h)) OSAddAtomic64(1, &gDbFlipsTimer);
++    }
++    IOLockUnlock(me->fDbLock);
++}
++
+ IOReturn NVRMNVDAFramebuffer::newUserClient(task_t owningTask, void *securityID, UInt32 type, IOUserClient **handler)
+ {
+     const IOReturn rc = super::newUserClient(owningTask, securityID, type, handler);

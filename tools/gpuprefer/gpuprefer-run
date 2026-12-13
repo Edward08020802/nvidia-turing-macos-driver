@@ -1,0 +1,38 @@
+#!/bin/bash
+# Steam launch option on macOS:   /usr/local/bin/gpuprefer-run %command%
+# Steam for Mac does not understand NAME=value in launch options (it tried to start "DYLD_INSERT_LIBRARIES=..." as a
+# program: OS Error 260, file not found), and it passes the game as its .app folder. This starts the game's own
+# executable with the NVIDIA helper loaded, in this same process, so Steam keeps tracking the game.
+# Arguments after the game (other launch options) are passed on. GPUPREFER_OFF=1 in the environment starts it plain.
+# Settings for games started by Steam (which cannot pass NAME=value): ~/Library/Application Support/gpuprefer/env, one
+# NAME=value per line (# comments). Only names of A-Z, 0-9 and _ are taken, e.g. GPUPREFER_FRAMELOG=/tmp/frames.csv or
+# GPUPREFER_GLSYNC=0. Each name used is logged.
+LIB=/usr/local/lib/libgpuprefer.dylib
+log() { printf '%s %s gpuprefer-run: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$$" "$*" >> "$HOME/Library/Logs/gpuprefer.log"; }
+
+target=${1:-}
+[ -n "$target" ] && shift
+bin=$target
+if [ -d "$target" ] && [ -f "$target/Contents/Info.plist" ]; then
+  exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$target/Contents/Info.plist" 2>/dev/null)
+  bin="$target/Contents/MacOS/$exe"
+fi
+if [ -z "$target" ] || [ ! -f "$bin" ] || [ ! -x "$bin" ]; then
+  log "cannot find the game's executable in '$target'; starting it normally"
+  [ -d "$target" ] && exec /usr/bin/open -W "$target" --args "$@"
+  exit 1
+fi
+ENVF="$HOME/Library/Application Support/gpuprefer/env"
+if [ -f "$ENVF" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|\#*) continue ;; esac
+    if [[ "$line" =~ ^[A-Z_][A-Z0-9_]*= ]]; then export "$line"; log "setting from $ENVF: ${line%%=*}"; fi
+  done < "$ENVF"
+fi
+if [ -f "$LIB" ]; then
+  log "starting $bin with the NVIDIA helper"   # before the export: `date` should not load the helper
+  export DYLD_INSERT_LIBRARIES=$LIB
+else
+  log "$LIB missing; starting $bin normally"
+fi
+exec "$bin" "$@"

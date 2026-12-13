@@ -1,0 +1,548 @@
+--- a/nvrm-fb.cpp
++++ b/nvrm-fb.cpp
+@@ -878,7 +878,45 @@
+     unsigned    fFlipCacheN = 0, fFlipCount = 0, fFlipRejects = 0, fFlipEvict = 0;
+     struct NvKmsKapiSurface *fFrontSurf = nullptr;
+     static inline volatile SInt32 sFlipLatched[8] = {};
++    static inline volatile uint64_t sFlipLatchAbs[8] = {};   // when the last flip-occurred event arrived (dbPoll)
+     bool flipToMemory(struct NvKmsKapiMemory *mem, unsigned w, unsigned h, unsigned pitch, int *rcOut, bool pure = false, UInt64 cookie = 0);
++    // Copy-path double buffer (debug.nvrmfb_dblbuf / boot-arg nvfbdblbuf=1; P15 local change). Without zero-copy flips the
++    // accelerator copies every frame into the buffer the panel is scanning, so the panel shows the top of one frame over the
++    // bottom of the last: tearing. Turing has no NVKMS vblank interrupt (nvEvoC5 SetupVBlankRgSemaphoreInterrupt is NULL),
++    // so the copy cannot be timed to the scan-out either. With this on, nvScanoutInfo points the copy at a buffer the panel
++    // is NOT showing, and that buffer is flipped on at vblank (minPresentInterval 1) as soon as the copy has ended.
++    // fSurf/fMem/fPhys (A) stay what every other path knows; the second buffer (B) lives only here, inside A's allocation.
++    // Any failure answers A exactly as before.
++    // v3 (stutter fix, 2026-12-05): v2 flipped a fixed delay after the copy started and then waited for the vblank while
++    // holding fDbLock, so WindowServer's next nvScanoutInfo sat blocked behind that wait (up to a refresh period, once
++    // 59 ms) and frames reached the panel unevenly. Now: the end of the copy is seen directly (the accelerator copies rows
++    // top to bottom, so the last pixel is written last: a mark put there before the copy changes when it ends), the flip
++    // is submitted without waiting (submitConfig noWait), dbWorkFire waits for the latch on its own thread with no lock
++    // held, and nvScanoutInfo waits only when the buffer it must hand out is still on its way off the panel. The latch
++    // times are real vblanks, so the software VBL timer that paces WindowServer is phase-locked to them (vblFire).
++    IOLock *fDbLock = nullptr;
++    struct NvKmsKapiSurface *fDbSurf = nullptr;   // B: a surface in fMem at fDbOff, written through fKva + fDbOff
++    void *fDbKva = nullptr; NvU64 fDbOff = 0; NvU32 fDbW = 0, fDbH = 0, fDbPitch = 0;
++    int fDbHanded = -1;             // handed to the accelerator, not yet flipped on: 0 = A, 1 = B, -1 none
++    uint64_t fDbHandedAt = 0;
++    uint32_t fDbMark = 0; unsigned fDbMarkSeq = 0; NvU64 fDbMarkOff = 0;   // end-of-copy mark in the handed buffer
++    int fDbPend = -1;               // flipped on, not yet latched (the panel takes it at the next vblank), -1 none
++    uint64_t fDbPendAt = 0;
++    volatile uint64_t fDbLatchAbs = 0;   // the last latch whose time is known (a real vblank, give or take ~250 us)
++    uint64_t fDbPrevLatch = 0;           // the latch before it, for the "frame stayed N refreshes" counters
++    uint64_t fDbCopyEwmaUs = 0;
++    unsigned fDbAllocTries = 0, fDbFlipLogs = 0;
++    thread_call_t fDbFlushCall = nullptr;   // dbWorkFire
++    bool dbEnsure();
++    void dbRelease();
++    bool dbFlip(int which);
++    void *dbKvaOf(int which) { return which ? fDbKva : fKva; }
++    struct NvKmsKapiSurface *dbSurfOf(int which) { return which ? fDbSurf : fSurf; }
++    bool dbCopyDone(int which);
++    void dbPoll(bool timed);
++    bool dbWaitLatch();
++    bool dbScanoutInfo(struct NVRMVramRequest *r);
++    static void dbWorkFire(thread_call_param_t p0, thread_call_param_t);
+     bool fSubmissionSeen = false, fSubmissionFaulted = false;
+     // When the tracked flip was committed, so a flip still pending can be told late (another period will do) from
+     // stuck (kFlipStuckUs since its submit, the head is faulted).
+@@ -892,7 +930,7 @@
+     uint64_t fEnableAbs = 0;    // when enableController ran, for the first-primary-flip timing line
+     bool fFirstPrimaryLogged = false;   // a login screen that never gets one is the black-screen-with-cursor signature
+     NvBool submitConfig(struct NvKmsKapiRequestedModeSetConfig *cfg, struct NvKmsKapiModeSetReplyConfig *rep, NvBool commit,
+-                        bool bootstrap = false, bool cursorOnly = false, bool frame = false);
++                        bool bootstrap = false, bool cursorOnly = false, bool frame = false, bool noWait = false);
+     thread_call_t fReflip = nullptr;
+     unsigned fReflips = 0; int fReflipRc = -99;
+     unsigned fVblReg = 0;
+@@ -946,6 +984,7 @@
+             FBLOG("kapi event type %d (display change): display 0x%x", (int)event->type, event->u.displayChanged.display);
+         if (event->type == NVKMS_EVENT_TYPE_FLIP_OCCURRED && event->u.flipOccurred.head < 8
+             && event->u.flipOccurred.layer == NVKMS_KAPI_LAYER_PRIMARY_IDX) {
++            sFlipLatchAbs[event->u.flipOccurred.head] = mach_absolute_time();
+             OSIncrementAtomic(&sFlipLatched[event->u.flipOccurred.head]);
+             flipWake(event->u.flipOccurred.head);
+         }
+@@ -2552,7 +2591,7 @@
+ }
+ NvBool NVRMNVDAFramebuffer::submitConfig(struct NvKmsKapiRequestedModeSetConfig *cfg,
+                                             struct NvKmsKapiModeSetReplyConfig *rep, NvBool commit, bool bootstrap,
+-                                            bool cursorOnly, bool frame)
++                                            bool cursorOnly, bool frame, bool noWait)
+ {
+     if (!fKms || !fDev || !cfg || !rep || fHead >= 8 || fSubmissionFaulted) return NV_FALSE;
+     {   // a full mode set carries the variable-refresh state, so a mode change does not drop it
+@@ -2663,6 +2702,9 @@
+     fFlipSubmitAbs = submit0;
+     // Initial acceptance permits console handoff, never surface retirement. The owned boot surface remains pinned.
+     if (bootstrap || !gFlipLatch) return NV_TRUE;
++    // copy-path double buffer: the caller tracks this flip itself (dbPoll) and waits for it on its own thread; the next
++    // submit's priorFlipState still verifies it, as with gFlipLatch 2
++    if (noWait) return NV_TRUE;
+     if (nvrmFlipLatchMode(gFlipLatch, gFlipLatchAuto, flipWaitUs() * 800ull) == 2) { OSIncrementAtomic((volatile SInt32 *)&gFlipLatchDeferred); return NV_TRUE; }
+     OSIncrementAtomic((volatile SInt32 *)&gFlipLatchWaits);
+     const uint64_t latch0 = mach_absolute_time();
+@@ -3193,6 +3235,13 @@
+     uint64_t deadline; clock_interval_to_deadline(gap, kMillisecondScale, &deadline);
+     me->scheduleCall(me->fBars, deadline);
+ }
++// Copy-path double buffer switches and counters (sysctls registered with the others, see fDbLock). Here because vblFire
++// reads them. gDblBufFlushUs (v3): the longest wait for a copy's end mark; a buffer no copy wrote is not flipped on.
++static int gDblBuf = 0, gDblBufFlushUs = 100000, gDbVblLock = 1, gDbVblOffsetUs = 500;
++static SInt64 gDbFrames, gDbFlipsNext, gDbFlipsTimer, gDbFlipFails, gDbAllocFails, gDbFlipUsMax;
++static SInt64 gDbCopyUsMax, gDbCopyUsAvg, gDbMarkTimeouts, gDbWsWaits, gDbWsWaitUsMax, gDbWsWaitUsSum, gDbWaitFails;
++static SInt64 gDbLatchTimed, gDbLatchUntimed, gDbFlipStuck, gDbVblAdjusts;
++static SInt64 gDbShown[4];   // how many refreshes a flipped frame stayed on the panel: 1, 2, 3, 4 or more (idle)
+ uint64_t NVRMNVDAFramebuffer::vblPeriodAbs()
+ {
+     const struct NvKmsKapiDisplayModeTimings &t = fMode.timings;
+@@ -3266,6 +3315,26 @@
+     if (me->fVblNext == 0) me->fVblNext = now;
+     me->fVblNext += period;
+     if (me->fVblNext <= now) me->fVblNext = now + period;
++    // P15 copy-path double buffer (gDbVblLock): this timer runs at the panel's period but at an arbitrary phase, so
++    // WindowServer composed at random points of the scan-out and its frames latched one or two refreshes later depending
++    // on where that phase stood. A latched flip (dbPoll) is a real vblank: the ticks are pulled towards it (plus
++    // gDbVblOffsetUs), half the remaining error per tick, so WindowServer starts each frame just after a vblank and has
++    // the whole period for the frame and its copy. Only while flips are latching (the last within a second).
++    {
++        const uint64_t L = me->fDbLatchAbs;
++        uint64_t oneSec = 0; nanoseconds_to_absolutetime(1000000000ull, &oneSec);
++        if (gDbVblLock && gDblBuf && L && now >= L && now - L < oneSec && period > 1) {
++            uint64_t off = 0; nanoseconds_to_absolutetime((uint64_t)(gDbVblOffsetUs < 0 ? 0 : gDbVblOffsetUs) * 1000ull, &off);
++            const uint64_t target = L + off % period;
++            uint64_t ph;
++            if (me->fVblNext >= target) ph = (me->fVblNext - target) % period;
++            else { ph = (target - me->fVblNext) % period; ph = ph ? period - ph : 0; }
++            const int64_t err = ph > period / 2 ? (int64_t)ph - (int64_t)period : (int64_t)ph;   // fVblNext is this far late
++            if (err > (int64_t)(period / 64) || err < -(int64_t)(period / 64)) OSAddAtomic64(1, &gDbVblAdjusts);
++            const uint64_t next = (uint64_t)((int64_t)me->fVblNext - err / 2);
++            if (next > now) me->fVblNext = next;
++        }
++    }
+     me->scheduleCall(me->fVblTimer, me->fVblNext);
+ }
+ bool NVRMNVDAFramebuffer::setHeadActive(bool active)
+@@ -3447,6 +3516,8 @@
+     }
+     fFlipCacheLock = IOSimpleLockAlloc();
+     if (!fFlipCacheLock) return false;
++    fDbLock = IOLockAlloc();                       // none: the copy path stays single-buffered (dbScanoutInfo checks)
++    if (fDbLock) fDbFlushCall = nvrmfbCall(dbWorkFire, this);
+     struct NVRMDisplayPointers displayPtrs = {};
+     displayPtrs.version = NVRM_DISPLAY_PTRS_ABI_VERSION;
+     {
+@@ -3612,7 +3683,7 @@
+         if (sl) IORecursiveLockUnlock(sl);
+         if (mine) release();
+     }
+-    thread_call_t *calls[] = {&fHwVblCall, &fReflip, &fGpuWake, &fBars, &fVblTimer, &fSampler, &fHeadProbe, &fCursorCall, &fConnectNotify, &fAudioCall};
++    thread_call_t *calls[] = {&fHwVblCall, &fReflip, &fGpuWake, &fBars, &fVblTimer, &fSampler, &fHeadProbe, &fCursorCall, &fConnectNotify, &fAudioCall, &fDbFlushCall};
+     for (unsigned i = 0; i < sizeof calls / sizeof calls[0]; ++i) {
+         thread_call_t call = *calls[i];
+         if (!call) continue;
+@@ -3703,6 +3774,7 @@
+ {
+     if (fFlipCacheLock) { IOSimpleLockFree(fFlipCacheLock); fFlipCacheLock = nullptr; }
+     if (fCurStateLock) { IOSimpleLockFree(fCurStateLock); fCurStateLock = nullptr; }
++    if (fDbLock) { IOLockFree(fDbLock); fDbLock = nullptr; }
+     fConsKva = nullptr; OSSafeReleaseNULL(fConsMap); OSSafeReleaseNULL(fConsMem);
+     OSSafeReleaseNULL(fPxMap);
+     super::free();
+@@ -4006,6 +4078,19 @@
+     // above stay those of the mode list
+     fModesAllocSize = fAllocSize > fSize ? fAllocSize : fSize;   // what the mode list alone asks for
+     fAllocSize = nvrmfb_scanout_reserve_for(fAllocSize, fSize, pitchAlign, fBarLen, gNDpy > 0 ? (unsigned)gNDpy : 1u);
++    // P15 copy-path double buffer (boot-arg nvfbdblbuf=1): reserve two 3440x1440 frames, so the back buffer can sit in
++    // this allocation behind the front one (dbEnsure). A separate back buffer needs its own BAR1 mapping, which the accel
++    // budget has already taken by the time it is asked for (2026-12-05: mapMemory failed, "can't alloc VA space").
++    // Counted in gVramDisplayBytes like the rest of the scanout, so the accel budget shrinks by the extra ~7 MB.
++    { uint32_t db = 0;
++      if (PE_parse_boot_argn("nvfbdblbuf", &db, sizeof db) && db) {
++          const unsigned long long two = 2 * nvrmfb_scanout_bytes(3440, 1440, pitchAlign);
++          if (two > fAllocSize) {
++              FBLOG("dblbuf: scanout reserve %llu KB -> %llu KB (two 3440x1440 frames, boot-arg nvfbdblbuf)",
++                    (unsigned long long)(fAllocSize >> 10), two >> 10);
++              fAllocSize = two;
++          }
++      } }
+ }
+ // Users on HDMI and DisplayPort (RTX 3050/3060/4060, 144-240 Hz panels) saw only 60 Hz: macOS's EDID parse handed
+ // validateDetailedTiming nothing above 60 Hz for those panels, while NVKMS parses the same EDID (CTA-861 and DisplayID
+@@ -5001,6 +5086,33 @@
+ SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_flip_us_sum, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gFlipUsSum, "microseconds spent in pure-flip applyModeSetConfig");
+ SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_flip_n, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gFlipN, "pure flips timed");
+ SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_flip_us_max, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gFlipUsMax, "the slowest pure flip, us");
++// Copy-path double buffer (see fDbLock). Off unless `sysctl -w debug.nvrmfb_dblbuf=1` or boot-arg nvfbdblbuf=2; 0 puts A
++// back on the panel at the next copied frame and drops B. nvfbdblbuf=1 (or 2) reserves the room for B at boot.
++SYSCTL_INT(_debug, OID_AUTO, nvrmfb_dblbuf, CTLFLAG_RW | CTLFLAG_LOCKED, &gDblBuf, 0, "1 = copied frames go to a back buffer flipped on at vblank (no tearing on the copy path)");
++SYSCTL_INT(_debug, OID_AUTO, nvrmfb_dblbuf_flush_us, CTLFLAG_RW | CTLFLAG_LOCKED, &gDblBufFlushUs, 0, "v3: the longest wait for a copy's end mark; a buffer no copy wrote is not flipped on (us, min 1000)");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_frames, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbFrames, "copies pointed at a back buffer");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_flips_next, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbFlipsNext, "copied frames flipped on by the next nvScanoutInfo (the end mark was not seen first)");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_flips_timer, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbFlipsTimer, "copied frames flipped on by the work thread when their end mark changed");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_flip_fails, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbFlipFails, "back-buffer flips NVKMS did not accept");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_alloc_fails, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbAllocFails, "back buffers that could not be set up (allocation too small, or createSurface refused)");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_flip_us_max, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbFlipUsMax, "longest back-buffer flip submit (v3: without the wait for vblank), us");
++SYSCTL_INT(_debug, OID_AUTO, nvrmfb_dblbuf_vbllock, CTLFLAG_RW | CTLFLAG_LOCKED, &gDbVblLock, 0, "1 = the software VBL timer is phase-locked to latched back-buffer flips (real vblanks)");
++SYSCTL_INT(_debug, OID_AUTO, nvrmfb_dblbuf_vbloffset_us, CTLFLAG_RW | CTLFLAG_LOCKED, &gDbVblOffsetUs, 0, "how long after a real vblank the phase-locked VBL tick comes, us");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_copy_us_max, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbCopyUsMax, "longest copy seen (nvScanoutInfo to end mark), us");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_copy_us_avg, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbCopyUsAvg, "average copy time (moving), us");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_mark_timeouts, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbMarkTimeouts, "handed buffers no copy wrote within flush_us (not flipped on)");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_ws_waits, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbWsWaits, "nvScanoutInfo calls that waited over 200 us for a flip to latch");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_ws_wait_us_max, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbWsWaitUsMax, "longest nvScanoutInfo wait, us");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_ws_wait_us_sum, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbWsWaitUsSum, "all nvScanoutInfo waits, us");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_wait_fails, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbWaitFails, "frames copied straight onto the panel because a flip would not latch");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_latch_timed, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbLatchTimed, "latches whose time is known (they steer the VBL timer)");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_latch_untimed, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbLatchUntimed, "latches noticed only afterwards");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_flip_stuck, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbFlipStuck, "back-buffer flips still pending after 100 ms (given up on)");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_vbl_adjusts, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbVblAdjusts, "VBL ticks moved by more than 1/64 period towards the real vblank");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_shown_1, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbShown[0], "frames that stayed one refresh on the panel (smooth motion)");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_shown_2, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbShown[1], "frames that stayed two refreshes");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_shown_3, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbShown[2], "frames that stayed three refreshes");
++SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_shown_4plus, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbShown[3], "frames that stayed four or more (includes the desktop going quiet)");
+ static bool gFbSysctl = false;
+ void nvrmfbColorChanged(bool needsModeset);
+ static int nvrmfbColorSysctl SYSCTL_HANDLER_ARGS
+@@ -5033,6 +5145,28 @@
+     sysctl_register_oid(&sysctl__debug_nvrmfb_flip_interval); sysctl_register_oid(&sysctl__debug_nvrmfb_flip_us_sum);
+     sysctl_register_oid(&sysctl__debug_nvrmfb_flip_n); sysctl_register_oid(&sysctl__debug_nvrmfb_flip_us_max);
+     sysctl_register_oid(&sysctl__debug_nvrmfb_flip_lean);
++    { int v = 0; if (PE_parse_boot_argn("nvfbdblbuf", &v, sizeof v)) gDblBuf = v >= 2 ? 1 : 0; }   // 1 = reserve only
++    sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf); sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_flush_us);
++    sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_frames); sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_flips_next);
++    sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_flips_timer); sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_flip_fails);
++    sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_alloc_fails); sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_flip_us_max);
++    sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_vbllock);
++    sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_vbloffset_us);
++    sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_copy_us_max);
++    sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_copy_us_avg);
++    sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_mark_timeouts);
++    sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_ws_waits);
++    sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_ws_wait_us_max);
++    sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_ws_wait_us_sum);
++    sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_wait_fails);
++    sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_latch_timed);
++    sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_latch_untimed);
++    sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_flip_stuck);
++    sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_vbl_adjusts);
++    sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_shown_1);
++    sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_shown_2);
++    sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_shown_3);
++    sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_shown_4plus);
+     sysctl_register_oid(&sysctl__debug_nvrmfb_flip_latch); sysctl_register_oid(&sysctl__debug_nvrmfb_flip_latch_waits);
+     sysctl_register_oid(&sysctl__debug_nvrmfb_flip_latch_timeouts); sysctl_register_oid(&sysctl__debug_nvrmfb_flip_latch_max_us);
+     sysctl_register_oid(&sysctl__debug_nvrmfb_flip_latch_late); sysctl_register_oid(&sysctl__debug_nvrmfb_flip_latch_deferred); sysctl_register_oid(&sysctl__debug_nvrmfb_flip_latch_auto);
+@@ -5268,6 +5402,7 @@
+             return kIOReturnSuccess;
+         }
+         if (!fPhys || !fKva || !fPitch || !fH) { FBLOG("nvScanoutInfo: no scanout yet"); return kIOReturnNotReady; }
++        if (dbScanoutInfo(r)) return kIOReturnSuccess;   // copy-path double buffer; false = answer A as always
+         r->phys       = fPhys;
+         r->kva        = fKva;
+         r->actualSize = (unsigned long long)fPitch * fH;
+@@ -5445,10 +5580,305 @@
+     if (accepted && mem && OSCompareAndSwap(1, 0, &fServerFresh) && (fTransform || fCurTransform) && fConnect.proc) {
+         FBLOG("fb%u first WindowServer frame on a rotated head (0x%x): connect change", fIndex, (unsigned)fCurTransform);
+         fConnect.proc(fConnect.target, fConnect.ref);
++    }
++    return accepted;
++}
++
++// ---- copy-path double buffer (fDbLock) -------------------------------------------------------------------------------
++// Back buffer B for the current mode: a second surface inside the scan-out allocation, right behind A's frame (64 KB
++// aligned), written through A's own kernel mapping. Needs an allocation of two frames (boot-arg nvfbdblbuf=1 reserves
++// them); one try per geometry. A B left from another geometry is dropped once it is off the panel. fDbLock held.
++bool NVRMNVDAFramebuffer::dbEnsure()
++{
++    if (fProxy || !fKms || !fDev || !fMem || !fSurf || !fKva || fScan30 || !fW || !fH || !fPitch || !fModeSet
++        || fHeadSlept || fConsoleAperture || fSubmissionFaulted) return false;
++    if (fDbSurf && (fDbW != fW || fDbH != fH || fDbPitch != fPitch)) {
++        // still on the panel, on its way there, or being written: dropped after something else is
++        if (fFrontSurf == fDbSurf || fDbPend == 1 || fDbHanded == 1) return false;
++        dbRelease();
++        if (fDbSurf) return false;                   // gate busy, not dropped: the old-size B must not be handed out
++        fDbAllocTries = 0;
++    }
++    if (fDbSurf) return true;
++    if (fDbAllocTries >= 1) return false;
++    const NvU64 frame = (NvU64)fPitch * fH, off = (frame + 0xffffull) & ~0xffffull;
++    if (off + frame > fMemBytes) {
++        fDbAllocTries++;
++        OSAddAtomic64(1, &gDbAllocFails);
++        FBLOG("dblbuf: fb%u the scanout allocation holds %llu KB, two %ux%u frames need %llu KB -- boot with nvfbdblbuf=1 "
++              "to reserve them; frames are copied onto the panel directly", fIndex, (unsigned long long)(fMemBytes >> 10),
++              fW, fH, (unsigned long long)((off + frame) >> 10));
++        return false;
++    }
++    NVRMBoundedGate gate(20); if (!gate.held()) return false;   // surfaces are made under the gate; busy: next frame
++    fDbAllocTries++;
++    struct NvKmsKapiCreateSurfaceParams sp = {};
++    sp.planes[0].memory = fMem; sp.planes[0].offset = (NvU32)off; sp.planes[0].pitch = fPitch;   // off < 4 GB (checked against fMemBytes)
++    sp.width = fW; sp.height = fH; sp.format = NvKmsSurfaceMemoryFormatX8R8G8B8;
++    struct NvKmsKapiSurface *s = fKms->createSurface(fDev, &sp);
++    if (!s) {
++        OSAddAtomic64(1, &gDbAllocFails);
++        FBLOG("dblbuf: fb%u createSurface %ux%u pitch %u at +%llu KB failed -- frames are copied onto the panel directly",
++              fIndex, fW, fH, fPitch, (unsigned long long)(off >> 10));
++        return false;
++    }
++    void *kva = (void *)((uint8_t *)fKva + off);
++    // black, not whatever the memory held: a copy that fails after nvScanoutInfo (size check) leaves B as it was
++    bzero(kva, (size_t)frame);
++    fDbSurf = s; fDbKva = kva; fDbOff = off; fDbW = fW; fDbH = fH; fDbPitch = fPitch;
++    FBLOG("dblbuf: fb%u back buffer %ux%u pitch %u at +%llu KB of the %llu KB scanout -- copied frames reach the panel "
++          "by a vblank flip (v3: flipped when the copy ends, no lock held across the wait, VBL timer phase-locked)",
++          fIndex, fW, fH, fPitch, (unsigned long long)(off >> 10), (unsigned long long)(fMemBytes >> 10));
++    return true;
++}
++
++// Drops B (its surface; the memory is A's). The caller has made sure it is not on the panel, not pending and not being
++// written. fDbLock held.
++void NVRMNVDAFramebuffer::dbRelease()
++{
++    if (!fDbSurf) return;
++    NVRMBoundedGate gate(20); if (!gate.held()) return;        // busy: dropped at a later frame
++    fKms->destroySurface(fDev, fDbSurf);
++    FBLOG("dblbuf: fb%u back buffer dropped", fIndex);
++    fDbSurf = nullptr; fDbKva = nullptr; fDbOff = 0; fDbW = fDbH = fDbPitch = 0;
++    if (fDbHanded == 1) fDbHanded = -1;
++    if (fDbPend == 1) fDbPend = -1;
++}
++
++// Submits A (0) or B (1) for the next vblank, the way flipToMemory's pure flip does, but returns at once (noWait): the
++// caller records it in fDbPend and dbPoll/dbWaitLatch see it land. Only called with no flip of ours pending, so
++// submitConfig's check of the prior flip passes at once. fDbLock held.
++bool NVRMNVDAFramebuffer::dbFlip(int which)
++{
++    struct NvKmsKapiSurface *surf = which ? fDbSurf : fSurf;
++    // Bounded: this runs on WindowServer's transaction thread or the work thread, and the gate is held across mode changes
++    // that can wait on WindowServer. A busy gate skips this flip.
++    NVRMBoundedGate gate(20); if (!gate.held() || fSubmissionFaulted) return false;
++    if (!surf || !fKms || !fDev || fHeadSlept || !fModeSet) return false;
++    struct NvKmsKapiRequestedModeSetConfig *cfg =
++        (struct NvKmsKapiRequestedModeSetConfig *)IOMalloc(sizeof *cfg);
++    struct NvKmsKapiModeSetReplyConfig *rep =
++        (struct NvKmsKapiModeSetReplyConfig *)IOMalloc(sizeof *rep);
++    if (!cfg || !rep) { if (cfg) IOFree(cfg, sizeof *cfg); if (rep) IOFree(rep, sizeof *rep); return false; }
++    nvu_zero(cfg, sizeof *cfg); nvu_zero(rep, sizeof *rep);
++    cfg->headsMask = 1u << fHead;
++    struct NvKmsKapiHeadRequestedConfig *hr = &cfg->headRequestedConfig[fHead];
++    nvrmHeadConfigBaseline(hr);
++    hr->modeSetConfig.bActive = NV_TRUE;
++    hr->modeSetConfig.numDisplays = 1;
++    hr->modeSetConfig.displays[0] = fDisplay;
++    hr->modeSetConfig.mode = fMode;
++    const bool lean = gFlipLean != 0;
++    if (lean) {
++        hr->flags.olutFpNormScaleChanged = NV_FALSE;
++        for (unsigned i = 0; i < NVKMS_KAPI_LAYER_MAX; i++) hr->layerRequestedConfig[i].flags.cscChanged = NV_FALSE;
+     }
++    struct NvKmsKapiLayerRequestedConfig *lr = &hr->layerRequestedConfig[NVKMS_KAPI_LAYER_PRIMARY_IDX];
++    lr->config.surface = surf;
++    lr->config.srcWidth = (NvU16)fW; lr->config.srcHeight = (NvU16)fH;
++    lr->config.dstWidth = (NvU16)fRasterW; lr->config.dstHeight = (NvU16)fRasterH;
++    lr->config.compParams.compMode = NVKMS_COMPOSITION_BLENDING_MODE_OPAQUE;
++    lr->config.minPresentInterval = 1;
++    lr->config.tearing = NV_FALSE;
++    lr->flags.surfaceChanged = NV_TRUE;
++    if (!lean)
++        lr->flags.srcXYChanged = lr->flags.srcWHChanged = lr->flags.dstXYChanged = lr->flags.dstWHChanged = NV_TRUE;
++    const uint64_t t0 = mach_absolute_time();
++    NvBool ok = submitConfig(cfg, rep, NV_TRUE, false, false, true, true);
++    uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
++    const SInt64 us = (SInt64)(ns / 1000);
++    if (us > gDbFlipUsMax) gDbFlipUsMax = us;
++    const int rc = (int)rep->flipResult;
++    IOFree(cfg, sizeof *cfg); IOFree(rep, sizeof *rep);
++    const bool accepted = ok && rc == NV_KMS_FLIP_RESULT_SUCCESS;
++    if (accepted) { fFrontSurf = surf; fDbPend = which; fDbPendAt = mach_absolute_time(); }
++    else OSAddAtomic64(1, &gDbFlipFails);
++    if (fDbFlipLogs < 6 || !accepted) {
++        if (fDbFlipLogs < 40) { fDbFlipLogs++;
++            FBLOG("dblbuf: fb%u flip to %c -> ok %u rc %d, submitted in %lld us", fIndex, which ? 'B' : 'A', (unsigned)ok, rc, (long long)us); }
++    }
+     return accepted;
+ }
+ 
++// True once the copy into `which` has written its last pixel (the end mark nvScanoutInfo put there changed). A mark that
++// lies outside the allocation (the geometry changed under it) counts as done. fDbLock held.
++bool NVRMNVDAFramebuffer::dbCopyDone(int which)
++{
++    const NvU64 base = which ? fDbOff : 0;
++    if (!dbKvaOf(which) || base + fDbMarkOff + 4 > fMemBytes) return true;
++    const volatile uint32_t *p = (const volatile uint32_t *)((uint8_t *)dbKvaOf(which) + fDbMarkOff);
++    return *p != fDbMark;
++}
++
++// Has our pending flip latched? `timed`: the caller has just been woken by the latch (waitFlipDone returned true after
++// waiting), so now is the vblank, give or take the wake-up. The flip-occurred event's own time is used when it is newer.
++// A latch with a known time steers the VBL timer (vblFire) and feeds the shown_N counters. fDbLock held.
++void NVRMNVDAFramebuffer::dbPoll(bool timed)
++{
++    if (fDbPend < 0) return;
++    if (!fKms || !fDev || fHead >= 8) { fDbPend = -1; return; }
++    NvBool pending = NV_TRUE;
++    if (!fKms->getFlipPendingStatus(fDev, fHead, NVKMS_KAPI_LAYER_PRIMARY_IDX, &pending)) return;
++    const uint64_t now = mach_absolute_time();
++    if (pending) {
++        uint64_t ns = 0; absolutetime_to_nanoseconds(now - fDbPendAt, &ns);
++        if (ns / 1000 >= kFlipStuckUs) {
++            // the head is not flipping: forget this flip so the copy path goes on (submitConfig reports the fault itself)
++            fDbPend = -1; fDbPrevLatch = 0;
++            if (OSAddAtomic64(1, &gDbFlipStuck) < 8) FBLOG("dblbuf: fb%u flip still pending after %llu ms -- given up on", fIndex, (unsigned long long)(ns / 1000000));
++        }
++        return;
++    }
++    fDbPend = -1;
++    uint64_t L = timed ? now : 0;
++    const uint64_t ev = sFlipLatchAbs[fHead];
++    if (ev > fDbPendAt && ev <= now && (!L || ev < L)) L = ev;
++    if (!L) { OSAddAtomic64(1, &gDbLatchUntimed); fDbPrevLatch = 0; return; }
++    OSAddAtomic64(1, &gDbLatchTimed);
++    fDbLatchAbs = L;
++    if (fDbPrevLatch && L > fDbPrevLatch) {
++        const uint64_t per = vblPeriodAbs();
++        const uint64_t n = per ? (L - fDbPrevLatch + per / 2) / per : 0;
++        if (n >= 1) OSAddAtomic64(1, &gDbShown[n >= 4 ? 3 : n - 1]);
++    }
++    fDbPrevLatch = L;
++}
++
++// Waits (fDbLock released meanwhile) up to a refresh period and a quarter for our pending flip to latch. True = none
++// pending any more. fDbLock held on entry and return.
++bool NVRMNVDAFramebuffer::dbWaitLatch()
++{
++    dbPoll(false);
++    if (fDbPend < 0) return true;
++    IOLockUnlock(fDbLock);
++    const bool ok = waitFlipDone(flipWaitUs());
++    IOLockLock(fDbLock);
++    dbPoll(ok);
++    return fDbPend < 0;
++}
++
++// nvScanoutInfo with the double buffer: true = r describes where the accelerator writes this frame. phys/handle stay A's
++// (initFramebufferResource builds the framebuffer resource from phys and keeps it; only the copy uses kva). The
++// accelerator copies right after this returns (NVAccel performTransaction, on WindowServer's thread), so a new call
++// also means the copy the previous answer started has ended.
++bool NVRMNVDAFramebuffer::dbScanoutInfo(struct NVRMVramRequest *r)
++{
++    if (!fDbLock || (!gDblBuf && !fDbSurf)) return false;
++    const uint64_t t0 = mach_absolute_time();
++    IOLockLock(fDbLock);
++    const bool on = gDblBuf && dbEnsure();
++    dbPoll(false);
++    if (fDbHanded >= 0) {
++        // the previous copy has ended and the work thread has not flipped it on yet: it goes first (if it wrote at all)
++        const int h = fDbHanded;
++        const bool wrote = dbCopyDone(h);
++        fDbHanded = -1;
++        if (wrote) {
++            (void)dbWaitLatch();
++            struct NvKmsKapiSurface *hs = dbSurfOf(h);
++            if (fDbPend < 0 && hs && hs != fFrontSurf && dbFlip(h)) OSAddAtomic64(1, &gDbFlipsNext);
++        }
++    }
++    if (!on) {
++        // off, or no usable B: A goes back on the panel and the caller answers A as always
++        if (fDbSurf && (fFrontSurf == fDbSurf || fDbPend == 1)) {
++            (void)dbWaitLatch();
++            if (fDbPend < 0 && fFrontSurf == fDbSurf && dbFlip(0)) (void)dbWaitLatch();
++            if (fFrontSurf == fDbSurf && fDbW == fW && fDbH == fH && fDbPitch == fPitch) {
++                // A could not go back (head asleep, gate busy, submissions faulted): B is what the panel shows, so the
++                // copy keeps going there rather than into an A nobody sees
++                r->phys = fPhys; r->kva = fDbKva; r->actualSize = (unsigned long long)fPitch * fH;
++                r->width = fW; r->height = fH; r->pitch = fPitch; r->handle = fMem; r->flags = 0;
++                IOLockUnlock(fDbLock);
++                return true;
++            }
++        }
++        if (fDbSurf && fFrontSurf != fDbSurf && fDbPend < 0 && !gDblBuf) dbRelease();
++        IOLockUnlock(fDbLock);
++        return false;
++    }
++    // This frame goes into the buffer that is neither on the panel nor about to be: with a flip still out, that is the
++    // one the flip replaces, free only once it latches. This is the only place WindowServer waits (vsync back-pressure).
++    if (fDbPend >= 0 && !dbWaitLatch() && !dbWaitLatch()) {
++        // two and a half periods and still pending: the head is not flipping; copy onto the panel as before (may tear,
++        // does not stall WindowServer)
++        OSAddAtomic64(1, &gDbWaitFails);
++        IOLockUnlock(fDbLock);
++        return false;
++    }
++    const uint64_t t1 = mach_absolute_time();
++    { uint64_t ns = 0; absolutetime_to_nanoseconds(t1 - t0, &ns);
++      const SInt64 us = (SInt64)(ns / 1000);
++      if (us > 200) { OSAddAtomic64(1, &gDbWsWaits); OSAddAtomic64(us, &gDbWsWaitUsSum); if (us > gDbWsWaitUsMax) gDbWsWaitUsMax = us; } }
++    const int back = fFrontSurf == fDbSurf ? 0 : 1;
++    // the end mark: the copy writes rows top to bottom, so the last pixel is the last thing it writes. Two values in turn
++    // (odd alpha bytes a composited desktop does not produce), so even a pixel equal to one of them costs one frame only.
++    fDbMarkOff = (NvU64)fPitch * (fH - 1) + (NvU64)(fW - 1) * 4;
++    fDbMark = (++fDbMarkSeq & 1) ? 0x5a0f1e2du : 0xa5e1d2c3u;
++    {   const NvU64 base = back ? fDbOff : 0;
++        if (base + fDbMarkOff + 4 <= fMemBytes)
++            *(volatile uint32_t *)((uint8_t *)dbKvaOf(back) + fDbMarkOff) = fDbMark;
++        __asm__ __volatile__("sfence" ::: "memory");   // out of this CPU's write-combining buffer before anyone polls it
++    }
++    r->phys       = fPhys;
++    r->kva        = dbKvaOf(back);
++    r->actualSize = (unsigned long long)fPitch * fH;
++    r->width = fW; r->height = fH; r->pitch = fPitch;
++    r->handle = fMem;
++    r->flags = 0;
++    fDbHanded = back;
++    fDbHandedAt = t1;
++    OSAddAtomic64(1, &gDbFrames);
++    IOLockUnlock(fDbLock);
++    scheduleCall(fDbFlushCall, 0);
++    return true;
++}
++
++// The work thread: watches the handed buffer's end mark (every 250 us, after sleeping most of the expected copy time),
++// flips it on as soon as the copy has ended, and waits for that flip to latch with no lock held, so the latch time is
++// known (VBL phase lock) and the next nvScanoutInfo seldom has to wait. Runs until nothing is handed or pending.
++void NVRMNVDAFramebuffer::dbWorkFire(thread_call_param_t p0, thread_call_param_t)
++{
++    NVRMNVDAFramebuffer *me = (NVRMNVDAFramebuffer *)p0;
++    NVRMCallReference callReference(me);
++    if (OSAddAtomic(0, &me->fStopping) || !me->fDbLock) return;
++    IOLockLock(me->fDbLock);
++    for (unsigned rounds = 0; rounds < 4000; rounds++) {
++        if (OSAddAtomic(0, &me->fStopping)) break;
++        if (me->fDbPend >= 0) { (void)me->dbWaitLatch(); continue; }   // one flip out at a time; dbPoll gives up at 100 ms
++        if (me->fDbHanded < 0) break;
++        const int h = me->fDbHanded;
++        const uint64_t now = mach_absolute_time();
++        uint64_t ns = 0; absolutetime_to_nanoseconds(now - me->fDbHandedAt, &ns);
++        const uint64_t us = ns / 1000;
++        const bool done = me->dbCopyDone(h);
++        const uint64_t maxUs = (uint64_t)(gDblBufFlushUs < 1000 ? 1000 : gDblBufFlushUs);
++        if (!done && us < maxUs) {
++            // most of the expected copy time in one sleep, then 250 us steps
++            uint64_t sleepUs = 250;
++            if (me->fDbCopyEwmaUs > us + 1500) sleepUs = me->fDbCopyEwmaUs - us - 1000;
++            uint64_t dl = 0; clock_interval_to_deadline((uint32_t)sleepUs, kMicrosecondScale, &dl);
++            IOLockSleepDeadline(me->fDbLock, (event_t)&me->fDbHanded, dl, THREAD_UNINT);
++            continue;
++        }
++        if (done) {
++            me->fDbCopyEwmaUs = me->fDbCopyEwmaUs ? (me->fDbCopyEwmaUs * 7 + us) / 8 : us;
++            gDbCopyUsAvg = (SInt64)me->fDbCopyEwmaUs;
++            if ((SInt64)us > gDbCopyUsMax) gDbCopyUsMax = (SInt64)us;
++        } else {
++            // no copy wrote this buffer (the accelerator refused the frame after asking, e.g. mid mode change): it still
++            // holds an older frame, so it is not flipped on; the next frame is handed the same buffer
++            OSAddAtomic64(1, &gDbMarkTimeouts);
++            me->fDbHanded = -1;
++            continue;
++        }
++        me->fDbHanded = -1;
++        struct NvKmsKapiSurface *hs = me->dbSurfOf(h);
++        if (hs && hs != me->fFrontSurf && me->dbFlip(h)) OSAddAtomic64(1, &gDbFlipsTimer);
++    }
++    IOLockUnlock(me->fDbLock);
++}
++
+ IOReturn NVRMNVDAFramebuffer::newUserClient(task_t owningTask, void *securityID, UInt32 type, IOUserClient **handler)
+ {
+     const IOReturn rc = super::newUserClient(owningTask, securityID, type, handler);
