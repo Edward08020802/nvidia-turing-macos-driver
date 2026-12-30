@@ -1,0 +1,126 @@
+--- x/NVRMFB/fb/nvrm-fb.cpp
++++ x/NVRMFB/fb/nvrm-fb.cpp
+@@ -93,6 +93,7 @@
+ }
+ #pragma clang diagnostic pop
+ #include <libkern/OSAtomic.h>
++#include "nvrm_quiet.h"
+ #include "nvrm_vram_abi.h"
+ 
+ // Surfaces may use half of a resizable BAR1 (>= 4 GB) and three quarters of a smaller one. WAS: a fixed 192 MB below
+@@ -997,7 +998,7 @@
+     static void hotplugPollFire(thread_call_param_t, thread_call_param_t);
+     static void hotplugFire(thread_call_param_t p0, thread_call_param_t);
+     static void flipWake(unsigned head);
+-    bool waitFlipDone(uint64_t limitUs);
++    bool waitFlipDone(uint64_t limitUs, uint64_t quietUntil = 0);
+     void flipFaultLog(const char *why);
+     bool kapiInit();
+     bool applyMode();
+@@ -2473,7 +2474,8 @@
+ {
+     if (head < 8 && sFlipWaitLock) IOLockWakeup(sFlipWaitLock, (event_t)&sFlipWakeEv[head], false);
+ }
+-bool NVRMNVDAFramebuffer::waitFlipDone(uint64_t limitUs)
++// quietUntil (absolute time, 0 = none): no re-reads before then, only the event; the caller knows the vblank cannot be earlier.
++bool NVRMNVDAFramebuffer::waitFlipDone(uint64_t limitUs, uint64_t quietUntil)
+ {
+     if (!sFlipWaitLock) { IOLock *l = IOLockAlloc(); if (l && !OSCompareAndSwapPtr(nullptr, l, (void *volatile *)&sFlipWaitLock)) IOLockFree(l); }
+     uint64_t end = 0; clock_interval_to_deadline(limitUs > 0xffffffffull ? 0xffffffffu : (uint32_t)limitUs, kMicrosecondScale, &end);
+@@ -2484,6 +2486,7 @@
+         uint64_t now = mach_absolute_time();
+         if (now >= end) return false;
+         uint64_t next = 0; clock_interval_to_deadline(250, kMicrosecondScale, &next);
++        if (next < quietUntil) next = quietUntil;
+         if (next > end) next = end;
+         if (!sFlipWaitLock) { IOSleep(1); continue; }
+         IOLockLock(sFlipWaitLock);
+@@ -3237,7 +3240,7 @@
+ }
+ // Copy-path double buffer switches and counters (sysctls registered with the others, see fDbLock). Here because vblFire
+ // reads them. gDblBufFlushUs (v3): the longest wait for a copy's end mark; a buffer no copy wrote is not flipped on.
+-static int gDblBuf = 0, gDblBufFlushUs = 100000, gDbVblLock = 1, gDbVblOffsetUs = 500;
++static int gDblBuf = 0, gDblBufFlushUs = 100000, gDbVblLock = 1, gDbVblOffsetUs = 500, gDbQuiet = 0;
+ static SInt64 gDbFrames, gDbFlipsNext, gDbFlipsTimer, gDbFlipFails, gDbAllocFails, gDbFlipUsMax;
+ static SInt64 gDbCopyUsMax, gDbCopyUsAvg, gDbMarkTimeouts, gDbWsWaits, gDbWsWaitUsMax, gDbWsWaitUsSum, gDbWaitFails;
+ static SInt64 gDbLatchTimed, gDbLatchUntimed, gDbFlipStuck, gDbVblAdjusts;
+@@ -5097,6 +5100,7 @@
+ SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_alloc_fails, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbAllocFails, "back buffers that could not be set up (allocation too small, or createSurface refused)");
+ SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_flip_us_max, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbFlipUsMax, "longest back-buffer flip submit (v3: without the wait for vblank), us");
+ SYSCTL_INT(_debug, OID_AUTO, nvrmfb_dblbuf_vbllock, CTLFLAG_RW | CTLFLAG_LOCKED, &gDbVblLock, 0, "1 = the software VBL timer is phase-locked to latched back-buffer flips (real vblanks)");
++SYSCTL_INT(_debug, OID_AUTO, nvrmfb_dblbuf_quiet, CTLFLAG_RW | CTLFLAG_LOCKED, &gDbQuiet, 0, "1 = sleep until just before the expected vblank instead of polling the flip every 250 us (boot-arg nvdockce)");
+ SYSCTL_INT(_debug, OID_AUTO, nvrmfb_dblbuf_vbloffset_us, CTLFLAG_RW | CTLFLAG_LOCKED, &gDbVblOffsetUs, 0, "how long after a real vblank the phase-locked VBL tick comes, us");
+ SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_copy_us_max, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbCopyUsMax, "longest copy seen (nvScanoutInfo to end mark), us");
+ SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_dblbuf_copy_us_avg, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gDbCopyUsAvg, "average copy time (moving), us");
+@@ -5145,6 +5149,8 @@
+     sysctl_register_oid(&sysctl__debug_nvrmfb_flip_interval); sysctl_register_oid(&sysctl__debug_nvrmfb_flip_us_sum);
+     sysctl_register_oid(&sysctl__debug_nvrmfb_flip_n); sysctl_register_oid(&sysctl__debug_nvrmfb_flip_us_max);
+     sysctl_register_oid(&sysctl__debug_nvrmfb_flip_lean);
++    { int v = 0; if (PE_parse_boot_argn("nvdockce", &v, sizeof v)) gDbQuiet = v ? 1 : 0; }
++    sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_quiet);
+     { int v = 0; if (PE_parse_boot_argn("nvfbdblbuf", &v, sizeof v)) gDblBuf = v >= 2 ? 1 : 0; }   // 1 = reserve only
+     sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf); sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_flush_us);
+     sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_frames); sysctl_register_oid(&sysctl__debug_nvrmfb_dblbuf_flips_next);
+@@ -5408,7 +5414,7 @@
+         r->actualSize = (unsigned long long)fPitch * fH;
+         r->width = fW; r->height = fH; r->pitch = fPitch;
+         r->handle = fMem;
+-        r->flags = fScan30 ? NVRM_VRAM_SCANOUT_30BIT : 0;
++        r->flags = (fScan30 ? NVRM_VRAM_SCANOUT_30BIT : 0) | NVRM_VRAM_SCANOUT_OFFSET; r->mappedTotal = 0;
+         // Asked once per frame: logging every answer was 92% of a 512 KiB Send-logs kernel log (1401 issue #16), about
+         // 67 s of history. Log only when the answer changes.
+         if (fPhys != fScanLogPhys || fW != fScanLogW || fH != fScanLogH || fPitch != fScanLogPitch) {
+@@ -5750,8 +5756,16 @@
+ {
+     dbPoll(false);
+     if (fDbPend < 0) return true;
++    // The next vblank is known from the last one (dbPoll): one sleep until just before it instead of a look every 250 us,
++    // which was up to 60 wake-ups per frame. The flip-occurred event still ends the sleep early.
++    uint64_t quiet = 0;
++    if (gDbQuiet) {
++        uint64_t now = mach_absolute_time(), sec = 0, margin = 0;
++        nanoseconds_to_absolutetime(1000000000ull, &sec); nanoseconds_to_absolutetime(400000ull, &margin);
++        quiet = nvrmQuietUntil(now, fDbLatchAbs, vblPeriodAbs(), sec, margin);
++    }
+     IOLockUnlock(fDbLock);
+-    const bool ok = waitFlipDone(flipWaitUs());
++    const bool ok = waitFlipDone(flipWaitUs(), quiet);
+     IOLockLock(fDbLock);
+     dbPoll(ok);
+     return fDbPend < 0;
+@@ -5825,7 +5839,7 @@
+     r->actualSize = (unsigned long long)fPitch * fH;
+     r->width = fW; r->height = fH; r->pitch = fPitch;
+     r->handle = fMem;
+-    r->flags = 0;
++    r->flags = NVRM_VRAM_SCANOUT_OFFSET; r->mappedTotal = back ? fDbOff : 0;
+     fDbHanded = back;
+     fDbHandedAt = t1;
+     OSAddAtomic64(1, &gDbFrames);
+--- x/NVRMFB/nvrm_quiet.h
++++ x/NVRMFB/nvrm_quiet.h
+@@ -0,0 +1,12 @@
++// nvrm_quiet.h: until when a wait for our back-buffer flip need not look (P15 local change, 2026-12-27). Plain C so
++// tools/nvdockpower/test.c checks it in user space. All values are in one time unit.
++#pragma once
++// The next vblank after `now` is the last known one plus whole periods. Returns that minus `margin`, or 0 (look as before)
++// when the last vblank is unknown, older than `maxAge`, or the next one is closer than the margin.
++static inline unsigned long long nvrmQuietUntil(unsigned long long now, unsigned long long lastVbl, unsigned long long period,
++                                                unsigned long long maxAge, unsigned long long margin)
++{
++    if (!lastVbl || !period || now < lastVbl || now - lastVbl > maxAge) return 0;
++    const unsigned long long next = lastVbl + ((now - lastVbl) / period + 1) * period;
++    return next > now + margin ? next - margin : 0;
++}
+--- x/NVRMFB/nvrm_vram_abi.h
++++ x/NVRMFB/nvrm_vram_abi.h
+@@ -14,6 +14,9 @@
+ // Reply flag of nvScanoutInfo (NVRMVramRequest::flags): the scanout is 30-bit X2B10G10R10, not 8-bit X8R8G8B8. A framebuffer that
+ // never sets it leaves the 8-bit layout, which is what every accelerator assumed before.
+ #define NVRM_VRAM_SCANOUT_30BIT 0x1u
++// nvScanoutInfo's reply says where in `handle`'s allocation the described buffer starts: mappedTotal is that byte offset
++// (0 for the front buffer, the back buffer sits behind it). Without the flag only kva is right for a back buffer.
++#define NVRM_VRAM_SCANOUT_OFFSET 0x2u
+ 
+ #define NVRM_VRAM_BAR1_BUDGET (192ull * 1024ull * 1024ull)
+ 

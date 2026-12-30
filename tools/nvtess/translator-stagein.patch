@@ -1,0 +1,257 @@
+diff -ruN -x target -x .git -x Cargo.lock -x *.orig src32-tex/translator/src/passes/mod.rs src32-tess/translator/src/passes/mod.rs
+--- a/translator/src/passes/mod.rs	2026-12-21 22:29:58
++++ a/translator/src/passes/mod.rs	2026-12-22 14:33:36
+@@ -41,6 +41,12 @@
+     Half2,
+     Half4,
+     UChar4Normalized,
++    /// The 8- and 16-bit integer formats, plain or normalized (`bgra`: the four lanes are stored blue first).
++    Packed { bits: u32, lanes: u32, signed: bool, normalized: bool, bgra: bool },
++    /// Half and Half3 (Half2/Half4 fill whole words and have their own variants).
++    HalfLanes(u32),
++    /// Int1010102Normalized / UInt1010102Normalized: x in the low bits, w in the top two.
++    Rgb10A2 { signed: bool },
+ }
+ 
+ impl StageInFormat {
+@@ -50,6 +56,17 @@
+             Self::Float2 | Self::Int2 | Self::UInt2 | Self::Half4 => 8,
+             Self::Float3 | Self::Int3 | Self::UInt3 => 12,
+             Self::Float4 | Self::Int4 | Self::UInt4 => 16,
++            Self::Packed { bits, lanes, .. } => bits / 8 * lanes,
++            Self::HalfLanes(lanes) => 2 * lanes,
++            Self::Rgb10A2 { .. } => 4,
++        }
++    }
++    /// The alignment an attribute's offset needs so that no component crosses a 32-bit word.
++    pub fn offset_alignment(self) -> u32 {
++        match self {
++            Self::Packed { bits, .. } => bits / 8,
++            Self::HalfLanes(_) => 2,
++            _ => 4,
+         }
+     }
+ }
+diff -ruN -x target -x .git -x Cargo.lock -x *.orig src32-tex/translator/src/passes/resources/collapse.rs src32-tess/translator/src/passes/resources/collapse.rs
+--- a/translator/src/passes/resources/collapse.rs	2026-12-19 21:39:21
++++ a/translator/src/passes/resources/collapse.rs	2026-12-22 14:33:36
+@@ -2602,7 +2602,18 @@
+     let uint_ty = ctx.ty_uint();
+     let ptr_ty = ctx.ty_ptr(StorageClass::StorageBuffer, uint_ty);
+     let zero = ctx.const_uint(0);
+-    let at = ctx.const_uint(word);
++    let mut at = ctx.const_uint(word);
++    // an indirect region bound at a misaligned offset was moved down like any other binding (KernelStageIn::remainder_buffer)
++    if let Some(region) = ctx.kernel_stage_in.region_buffer {
++        if let Some(bytes) = load_stage_in_remainder(ctx, loads, region) {
++            let two = ctx.const_uint(2);
++            let words = ctx.module.fresh_id();
++            loads.push(Instruction::new(Op::ShiftRightLogical, Some(uint_ty), Some(words), vec![Operand::IdRef(bytes), Operand::IdRef(two)]));
++            let sum = ctx.module.fresh_id();
++            loads.push(Instruction::new(Op::IAdd, Some(uint_ty), Some(sum), vec![Operand::IdRef(at), Operand::IdRef(words)]));
++            at = sum;
++        }
++    }
+     let pointer = ctx.module.fresh_id();
+     loads.push(Instruction::new(Op::AccessChain, Some(ptr_ty), Some(pointer), vec![Operand::IdRef(var), Operand::IdRef(zero), Operand::IdRef(at)]));
+     let value = ctx.module.fresh_id();
+@@ -2642,7 +2653,9 @@
+         first = emit(ctx, loads, Op::IAdd, uint_ty, vec![Operand::IdRef(first), Operand::IdRef(words)]);
+     }
+ 
+-    let word_count = attribute.format.bytes() / 4;
++    // the attribute's first byte inside its first word; only the packed formats can start mid-word (offset_alignment)
++    let lead = attribute.offset % 4;
++    let word_count = (lead + attribute.format.bytes()).div_ceil(4);
+     let ptr_ty = ctx.ty_ptr(StorageClass::StorageBuffer, uint_ty);
+     let zero = ctx.const_uint(0);
+     let mut words = Vec::new();
+@@ -2662,7 +2675,8 @@
+         .ok_or_else(|| format!("kernel stage_in attribute {} has a parameter type that is not a scalar or vector", attribute.attribute))?;
+     let float_ty = ctx.ty_float();
+     let want_float = element_ty == float_ty;
+-    let int_class = matches!(attribute.format, F::Int | F::Int2 | F::Int3 | F::Int4 | F::UInt | F::UInt2 | F::UInt3 | F::UInt4);
++    let int_class = matches!(attribute.format, F::Int | F::Int2 | F::Int3 | F::Int4 | F::UInt | F::UInt2 | F::UInt3 | F::UInt4
++        | F::Packed { normalized: false, .. });
+     let signed_format = matches!(attribute.format, F::Int | F::Int2 | F::Int3 | F::Int4);
+     if int_class == want_float {
+         return Err(format!(
+@@ -2721,6 +2735,73 @@
+                 components.push(emit(ctx, loads, Op::CompositeExtract, float_ty, vec![Operand::IdRef(quad), Operand::LiteralBit32(lane)]));
+             }
+         }
++        F::Packed { .. } | F::HalfLanes(_) | F::Rgb10A2 { .. } => {}   // below, component by component
++    }
++    // `bits` bits at bit `at` of the fetched words, sign- or zero-extended to 32
++    let field = |ctx: &mut Ctx, loads: &mut Vec<Instruction>, at: u32, bits: u32, signed: bool| {
++        let shift = ctx.const_uint(at % 32);
++        let count = ctx.const_uint(bits);
++        let word = words[(at / 32) as usize];
++        if signed {
++            let sint_ty = ctx.ty_sint();
++            let as_int = emit(ctx, loads, Op::Bitcast, sint_ty, vec![Operand::IdRef(word)]);
++            emit(ctx, loads, Op::BitFieldSExtract, sint_ty, vec![Operand::IdRef(as_int), Operand::IdRef(shift), Operand::IdRef(count)])
++        } else {
++            emit(ctx, loads, Op::BitFieldUExtract, uint_ty, vec![Operand::IdRef(word), Operand::IdRef(shift), Operand::IdRef(count)])
++        }
++    };
++    // Metal's normalized integers: u / (2^n - 1), and max(s / (2^(n-1) - 1), -1)
++    let normalize = |ctx: &mut Ctx, loads: &mut Vec<Instruction>, value: Word, bits: u32, signed: bool| {
++        let largest = if signed { (1u32 << (bits - 1)) - 1 } else { (1u32 << bits) - 1 };
++        let float = emit(ctx, loads, if signed { Op::ConvertSToF } else { Op::ConvertUToF }, float_ty, vec![Operand::IdRef(value)]);
++        let divisor = ctx.const_float(largest as f32);
++        let scaled = emit(ctx, loads, Op::FDiv, float_ty, vec![Operand::IdRef(float), Operand::IdRef(divisor)]);
++        if !signed {
++            return scaled;
++        }
++        let ext = ctx.glsl();
++        let low = ctx.const_float(-1.0);
++        emit(ctx, loads, Op::ExtInst, float_ty, vec![
++            Operand::IdRef(ext),
++            Operand::LiteralExtInstInteger(GLSLstd450::FMax as u32),
++            Operand::IdRef(scaled),
++            Operand::IdRef(low),
++        ])
++    };
++    match attribute.format {
++        F::Packed { bits, lanes: count, signed, normalized, bgra } => {
++            for lane in 0..count {
++                let stored = if bgra && lane < 3 { 2 - lane } else { lane };
++                let value = field(ctx, loads, lead * 8 + stored * bits, bits, signed);
++                components.push(if normalized {
++                    normalize(ctx, loads, value, bits, signed)
++                } else {
++                    let have = if signed { ctx.ty_sint() } else { uint_ty };
++                    if have == element_ty { value } else { emit(ctx, loads, Op::Bitcast, element_ty, vec![Operand::IdRef(value)]) }
++                });
++            }
++        }
++        F::HalfLanes(count) => {
++            let v2 = ctx.ty_vecf(2);
++            let ext = ctx.glsl();
++            for lane in 0..count {
++                let raw = field(ctx, loads, lead * 8 + lane * 16, 16, false);
++                let pair = emit(ctx, loads, Op::ExtInst, v2, vec![
++                    Operand::IdRef(ext),
++                    Operand::LiteralExtInstInteger(GLSLstd450::UnpackHalf2x16 as u32),
++                    Operand::IdRef(raw),
++                ]);
++                components.push(emit(ctx, loads, Op::CompositeExtract, float_ty, vec![Operand::IdRef(pair), Operand::LiteralBit32(0)]));
++            }
++        }
++        F::Rgb10A2 { signed } => {
++            for lane in 0..4 {
++                let bits = if lane == 3 { 2 } else { 10 };
++                let value = field(ctx, loads, lane * 10, bits, signed);
++                components.push(normalize(ctx, loads, value, bits, signed));
++            }
++        }
++        _ => {}   // done above
+     }
+     let wanted = lanes.unwrap_or(1) as usize;
+     while components.len() < wanted {
+diff -ruN -x target -x .git -x Cargo.lock -x *.orig src32-tex/translator/src/passes/stage_input/mod.rs src32-tess/translator/src/passes/stage_input/mod.rs
+--- a/translator/src/passes/stage_input/mod.rs	2026-12-19 21:39:21
++++ a/translator/src/passes/stage_input/mod.rs	2026-12-22 14:33:36
+@@ -677,7 +677,7 @@
+             _ => None,
+         };
+         if let Some((attribute, layout)) = described_stage_in {
+-            if attribute.offset % 4 != 0 || layout.stride % 4 != 0 || layout.stride == 0 {
++            if attribute.offset % attribute.format.offset_alignment() != 0 || layout.stride % 4 != 0 || layout.stride == 0 {
+                 return Err(format!(
+                     "kernel stage_in attribute {} at offset {} with stride {}: only 4-byte aligned layouts are supported",
+                     attribute.attribute, attribute.offset, layout.stride
+@@ -2406,7 +2406,7 @@
+         }
+     }
+     if let Some(remainders) = stage_in.remainder_buffer {
+-        if has_stage_in && !stage_in.is_empty() {
++        if reads_region || (has_stage_in && !stage_in.is_empty()) {
+             ctx.stage_in_remainder_var = Some(stage_in_word_buffer_var(ctx, vars, buffer_structs, remainders)?);
+         }
+     }
+@@ -2425,7 +2425,7 @@
+                         field.location
+                     )
+                 })?;
+-                if attribute.offset % 4 != 0 || layout.stride % 4 != 0 || layout.stride == 0 {
++                if attribute.offset % attribute.format.offset_alignment() != 0 || layout.stride % 4 != 0 || layout.stride == 0 {
+                     return Err(format!(
+                         "patch control-point attribute {} at offset {} with stride {}: only 4-byte aligned layouts are supported",
+                         attribute.attribute, attribute.offset, layout.stride
+diff -ruN -x target -x .git -x Cargo.lock -x *.orig src32-tex/wrapper/src/lib.rs src32-tess/wrapper/src/lib.rs
+--- a/wrapper/src/lib.rs	2026-12-21 22:29:58
++++ a/wrapper/src/lib.rs	2026-12-22 14:33:36
+@@ -106,11 +106,23 @@
+     if na as usize > out.attributes.len() { return 0; }
+     for i in 0..na as usize {
+         let Some(&[attribute, buffer_index, offset, fmt]) = take(4) else { return 0 };
++        // MTLAttributeFormat; the 8- and 16-bit formats come as runs of 2, 3 and 4 lanes (first argument past the run's start)
++        let int = |bits, lanes_minus_1: u32, signed, normalized| F::Packed { bits, lanes: lanes_minus_1 + 1, signed, normalized, bgra: false };
++        let one = |bits, signed, normalized| F::Packed { bits, lanes: 1, signed, normalized, bgra: false };
+         let format = match fmt {
+             9 => F::UChar4Normalized, 25 => F::Half2, 27 => F::Half4,
+             28 => F::Float, 29 => F::Float2, 30 => F::Float3, 31 => F::Float4,
+             32 => F::Int, 33 => F::Int2, 34 => F::Int3, 35 => F::Int4,
+             36 => F::UInt, 37 => F::UInt2, 38 => F::UInt3, 39 => F::UInt4,
++            1..=3 => int(8, fmt, false, false), 4..=6 => int(8, fmt - 3, true, false),
++            7 | 8 => int(8, fmt - 6, false, true), 10..=12 => int(8, fmt - 9, true, true),
++            13..=15 => int(16, fmt - 12, false, false), 16..=18 => int(16, fmt - 15, true, false),
++            19..=21 => int(16, fmt - 18, false, true), 22..=24 => int(16, fmt - 21, true, true),
++            26 => F::HalfLanes(3), 53 => F::HalfLanes(1),
++            40 => F::Rgb10A2 { signed: true }, 41 => F::Rgb10A2 { signed: false },
++            42 => F::Packed { bits: 8, lanes: 4, signed: false, normalized: true, bgra: true },
++            45 => one(8, false, false), 46 => one(8, true, false), 47 => one(8, false, true), 48 => one(8, true, true),
++            49 => one(16, false, false), 50 => one(16, true, false), 51 => one(16, false, true), 52 => one(16, true, true),
+             _ => return 0,
+         };
+         out.attributes[i] = Some(StageInAttribute { attribute, buffer_index, offset, format });
+@@ -202,17 +214,20 @@
+ // thread of an application has a 512 KB stack, which a large shader can exhaust (a SIGSEGV or an EXC_GUARD report inside
+ // the translator, with the application's own crash handler running on top of it). The work therefore runs on a thread
+ // made for it with a large stack, and a Rust panic comes back as an error instead of unwinding into the caller. The
+-// per-thread settings the plugin made before the call (threadgroup lengths, sample count, stage_in) are copied over.
++// per-thread settings the plugin made before the call (threadgroup lengths, sample count, stage_in) are copied over,
++// and so is the host's stage-in extension (STAGE_IN_EXT: index buffer, region and remainder buffers): without it every
++// Apple GL tessellation kernel is refused here ("reads the stage-in region ... which this host does not deliver").
+ // The stack is address space only; pages are touched as the recursion goes deep.
+ const TRANSLATE_STACK_BYTES: usize = 256 << 20;
+ 
+-struct CallerSettings { tg: [u32; NVMTL_TG_MAX], rsc: u32, stage_in: metal2vulkan::passes::KernelStageIn }
++struct CallerSettings { tg: [u32; NVMTL_TG_MAX], rsc: u32, stage_in: metal2vulkan::passes::KernelStageIn, stage_in_ext: StageInExt }
+ 
+ fn caller_settings() -> CallerSettings {
+     CallerSettings {
+         tg: TG_LEN.with(|s| *s.borrow()),
+         rsc: RSC.with(|c| c.get()),
+         stage_in: STAGE_IN.with(|c| c.get()),
++        stage_in_ext: STAGE_IN_EXT.with(|c| c.get()),
+     }
+ }
+ 
+@@ -220,6 +235,7 @@
+     TG_LEN.with(|s| *s.borrow_mut() = c.tg);
+     RSC.with(|r| r.set(c.rsc));
+     STAGE_IN.with(|s| s.set(c.stage_in));
++    STAGE_IN_EXT.with(|s| s.set(c.stage_in_ext));
+ }
+ 
+ fn on_large_stack<R: Send>(stack_bytes: usize, f: impl FnOnce() -> R + Send) -> Result<R, String> {
+@@ -1496,10 +1512,16 @@
+         let lens = [64u32, 8720];
+         nvmtl_translate_set_threadgroup_lengths(lens.as_ptr(), 2);
+         nvmtl_translate_set_raster_sample_count(4);
++        let ext = [7u32, 0, 19, 30, 29];   // index buffer 19 (UInt16), region at 30, remainders at 29 (libgpuprefer's words)
++        assert_eq!(nvmtl_translate_set_kernel_stage_in_ext(ext.as_ptr(), 5), 2);
+         let seen = on_large_stack(1 << 20, || (threadgroup_lengths(), RSC.with(|c| c.get()))).unwrap();
++        let o = on_large_stack(1 << 20, || apply_tg(Default::default())).unwrap();
+         nvmtl_translate_set_threadgroup_lengths(std::ptr::null(), 0);
+         nvmtl_translate_set_raster_sample_count(0);
++        nvmtl_translate_set_kernel_stage_in_ext(std::ptr::null(), 0);
+         assert_eq!(seen, (vec![(0, 64), (1, 8720)], 4));
++        assert_eq!((o.kernel_stage_in.index.map(|i| (i.buffer_index, i.wide)), o.kernel_stage_in.region_buffer,
++                    o.kernel_stage_in.remainder_buffer), (Some((19, false)), Some(30), Some(29)));
+     }
+ }
+ #[cfg(test)]

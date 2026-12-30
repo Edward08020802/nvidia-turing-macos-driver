@@ -1,0 +1,261 @@
+--- x/nvrm_noblack.h
++++ x/nvrm_noblack.h
+@@ -0,0 +1,25 @@
++// nvrm_noblack.h: a composited frame and the accelerator lock (P15 local change, 2026-12-27, on top of debug.nvaccel_scanout_ce).
++// Plain C, no kernel types, so tools/nvdockpower/test-noblack.c checks it in user space.
++//
++// 1. Never old memory. With the copy engine writing the frames, nothing keeps a surface's system memory up to date any more. The rule
++//    "after 4 frames held back, copy the system memory as it is" was harmless while every frame passed through that memory; now it put
++//    a never-written, black buffer on the panel up to 10 times a second.
++// 2. No lock. The pipe's thread calls performTransaction with the pipe's gate closed. The accelerator's thread takes the accelerator
++//    lock in display_post_transaction_interrupt and then wants that gate (get_finished_transactions). So a frame that waits for the
++//    lock waits for a thread that waits for the frame: the wait never helps, the frame is dropped, and every program that needs the
++//    lock stands still meanwhile (43% of the frames of a stream, spindump 2026-12-27 20:32). The transaction brings the surface's
++//    resource along and holds a reference to it, and its VRAM is parked, not freed, while the resource lives (NVVidMemory::
++//    deallocPhysical), so the lock is not needed to find or keep the pixels.
++#pragma once
++
++enum { NVRM_NB_HOLD = 0, NVRM_NB_COPY_ANYWAY };
++// A frame whose newest pixels could not be reached, the `held`th in a row (1 = first): keep the previous picture, or copy the
++// system memory anyway? With the copy engine on that memory is old or was never written, so never.
++static inline int nvrm_nb_after_miss(int ceOn, unsigned held) { return !ceOn && held > 4 ? NVRM_NB_COPY_ANYWAY : NVRM_NB_HOLD; }
++
++// May the frame be copied from the transaction's own resource without the lock? Only when that resource is the one the last "newest
++// in VRAM" mark of this surface was made on; anything else is looked up under the lock as before.
++static inline int nvrm_nb_lockfree(const void *txnResource, const void *markedResource) { return txnResource && txnResource == markedResource; }
++
++// How long the rest tries for the lock: long enough for a holder that is just busy, short because one that waits for us never lets go.
++enum { NVRM_NB_LOCK_US = 3000, NVRM_NB_STEP_US = 100 };
+--- x/accel/nvrm-accel.cpp
++++ x/accel/nvrm-accel.cpp
+@@ -82,6 +82,7 @@
+ #include <libkern/OSAtomic.h>
+ #include "nv_iop_pixel.h"
+ #include "../nvrm_scanoutce.h"
++#include "../nvrm_noblack.h"
+ #include "nm_hybrid.h"
+ #include "nm_hybrid_abi.h"
+ #include "nm_hybrid_p2p.h"
+@@ -1478,7 +1479,8 @@
+ static struct nmh_shadow *nvAccelHybridShadow(unsigned head, unsigned w, unsigned h);
+ static void nvAccelHybridHome(IOService *fb, unsigned head);
+ static void nvAccelIopHome(IOService *fb, unsigned head);
+-static bool nvAccelScanoutCe(NVDisplayPipe *pipe, IOService *fb, unsigned head, IOSurface *s);
++enum { kSceNotMine = 0, kSceDone, kSceHeld };   // the CPU copy takes the frame / it is in the scan-out buffer / the previous picture stays
++static int nvAccelScanoutCe(NVDisplayPipe *pipe, IOService *fb, unsigned head, IOSurface *s, NVResource *own);
+ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
+ {
+     if (!gNvIop) return (IOReturn)0xe00002c7;
+@@ -1492,7 +1494,7 @@
+     OSObject  *ro = txn->getPlaneResource(0, 0);
+     if (!s && !ro) { OSAddAtomic64(1, &gCntIopEmpty); return kIOReturnSuccess; }
+ 
+-    const volatile unsigned int *src = nullptr; unsigned w = 0, h = 0, pitch = 0; bool fromRes = false, from10 = false;
++    const volatile unsigned int *src = nullptr; unsigned w = 0, h = 0, pitch = 0; bool fromRes = false, from10 = false; int sce = kSceNotMine;
+     unsigned srcFmt = NV_IOP_FMT_BGRA;   // the pixel layout of what is copied (nv_iop_pixel.h)
+     NVResource *res = OSDynamicCast(NVResource, ro);
+     NVVidMemory *vm = res ? nvres_vidmem(res) : nullptr;
+@@ -1530,7 +1532,8 @@
+     } else if (s && gNmHybrid >= NMH_IMPORT && nvAccelHybridImport(fb, head, s, gNmHybridP2P ? vm : nullptr)) {
+         OSAddAtomic64(1, &gCntIopSrcSurf); OSAddAtomic64(1, &gCntIopOk); OSAddAtomic64(1, &gCntIopOkHead[head]);
+         return kIOReturnSuccess;
+-    } else if (s && gScanoutCe && nvAccelScanoutCe(this, fb, head, s)) {
++    } else if (s && gScanoutCe && (sce = nvAccelScanoutCe(this, fb, head, s, res)) != kSceNotMine) {
++        if (sce == kSceHeld) return kIOReturnSuccess;   // the lock stayed busy: the previous picture stays, never the surface's old system memory
+         // the copy engine wrote the frame into the scan-out buffer; the CPU touched no pixel
+         OSAddAtomic64(1, &gCntIopSrcSurf); OSAddAtomic64(1, &gCntIopOk); OSAddAtomic64(1, &gCntIopOkHead[head]);
+         return kIOReturnSuccess;
+@@ -1846,10 +1849,16 @@
+ static SInt64 gCntIopLate;
+ NVACCEL_CNT(nvaccel_iop_late,          gCntIopLate,         "frames kept on the panel because the previous flip had not reached it yet (framebuffer answered busy)");
+ static SInt64 gCntSceFrames, gCntSceSkips, gCntSceFails, gSceUsAvg, gSceUsMax;
++static SInt64 gCntSceLockfree, gCntSceLockWaits, gCntSceLockMiss, gSceLockUsMax, gCntSceStaleAvoided;
+ SYSCTL_INT(_debug, OID_AUTO, nvaccel_scanout_ce, CTLFLAG_RW | CTLFLAG_LOCKED, &gScanoutCe, 0, "1 = the copy engine writes copied frames straight into the scan-out buffer; 0 = the CPU copies them");
+ NVACCEL_CNT(nvaccel_scanout_ce_frames, gCntSceFrames, "frames the copy engine wrote into the scan-out buffer");
+ NVACCEL_CNT(nvaccel_scanout_ce_skips,  gCntSceSkips,  "frames left to the CPU copy (newest pixels in system memory, other format or size, lock busy)");
+ NVACCEL_CNT(nvaccel_scanout_ce_fails,  gCntSceFails,  "copy-engine frames that failed (3 in a row turn it off)");
++NVACCEL_CNT(nvaccel_scanout_ce_lockfree, gCntSceLockfree, "frames looked at without the accelerator lock (the transaction brought the resource)");
++NVACCEL_CNT(nvaccel_scanout_ce_lock_waits, gCntSceLockWaits, "frames that found the accelerator lock busy and got it by waiting");
++NVACCEL_CNT(nvaccel_scanout_ce_lock_misses, gCntSceLockMiss, "frames held back because the accelerator lock stayed busy");
++NVACCEL_CNT(nvaccel_scanout_ce_lock_us_max, gSceLockUsMax, "longest wait of a frame for the accelerator lock, us");
++NVACCEL_CNT(nvaccel_scanout_ce_stale_avoided, gCntSceStaleAvoided, "times the previous picture stayed where old (black) system memory used to be shown");
+ NVACCEL_CNT(nvaccel_scanout_ce_us_avg, gSceUsAvg,     "copy-engine time per frame, us, average");
+ NVACCEL_CNT(nvaccel_scanout_ce_us_max, gSceUsMax,     "copy-engine time per frame, us, longest");
+ static int gCrcHead = 0;
+@@ -1903,6 +1912,9 @@
+     sysctl_register_oid(&sysctl__debug_nvaccel_scanout_ce);     sysctl_register_oid(&sysctl__debug_nvaccel_scanout_ce_frames);
+     sysctl_register_oid(&sysctl__debug_nvaccel_scanout_ce_skips); sysctl_register_oid(&sysctl__debug_nvaccel_scanout_ce_fails);
+     sysctl_register_oid(&sysctl__debug_nvaccel_scanout_ce_us_avg); sysctl_register_oid(&sysctl__debug_nvaccel_scanout_ce_us_max);
++    sysctl_register_oid(&sysctl__debug_nvaccel_scanout_ce_lockfree);
++    sysctl_register_oid(&sysctl__debug_nvaccel_scanout_ce_lock_waits); sysctl_register_oid(&sysctl__debug_nvaccel_scanout_ce_lock_misses);
++    sysctl_register_oid(&sysctl__debug_nvaccel_scanout_ce_lock_us_max); sysctl_register_oid(&sysctl__debug_nvaccel_scanout_ce_stale_avoided);
+     { int ce = 0; if (PE_parse_boot_argn("nvdockce", &ce, sizeof ce)) gScanoutCe = ce ? 1 : 0; }
+     { int lv = 0; const int present = PE_parse_boot_argn("nmhybrid", &lv, sizeof lv);
+       gNmHybrid = nmh_level_parse(present, lv);
+@@ -2074,6 +2086,16 @@
+     }
+     if (op == 1 && !r) { if (freeSlot >= 0) { gNVSVPendId[freeSlot] = id; gNVSVPendResource[freeSlot] = resource; r = true; } }
+     else if (op == 1) r = true;
++    IOSimpleLockUnlock(gNVSVPendLock);
++    return r;
++}
++// The resource the surface's "newest in VRAM" mark was made on, for comparing only: the caller must hold its own reference.
++static const void *nvSVPendOwner(unsigned id)
++{
++    if (!id || !gNVSVPendLock) return nullptr;
++    const void *r = nullptr;
++    IOSimpleLockLock(gNVSVPendLock);
++    for (int i = 0; i < kNVSVPend && !r; i++) if (gNVSVPendId[i] == id) r = gNVSVPendResource[i];
+     IOSimpleLockUnlock(gNVSVPendLock);
+     return r;
+ }
+@@ -2686,8 +2708,36 @@
+ // True when the surface's system memory holds its newest pixels, after moving them there if the GPU drew them into VRAM.
+ // Unlike nvAccelSurfScanoutSync it waits a few ms for the accelerator lock and does not clear the pending mark when the
+ // page-off fails. At most 4 frames in a row are held back per head: a surface that never syncs is copied as before
+-// rather than freezing the panel.
++// rather than freezing the panel. Not with the copy engine on (nvrm_noblack.h): then that memory is old or black, and the frame is
++// held back for as long as it takes.
+ static unsigned gIopCopyHeld[kNvMaxFB];
++// The accelerator lock for a frame that needs it after all: NVRM_NB_LOCK_US in short sleeps (it was 8 sleeps of a millisecond, twice).
++static bool nvFamLockFrame(NVAccel *a)
++{
++    if (nvFamLock(a, true)) return true;
++    IOLock *l = nvSurfLock();
++    const uint64_t t0 = mach_absolute_time();
++    for (;;) {
++        uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
++        const SInt64 us = (SInt64)(ns / 1000);
++        if (us > gSceLockUsMax) gSceLockUsMax = us;
++        if (us >= NVRM_NB_LOCK_US) return false;
++        if (l) {
++            static int never; uint64_t dl = 0; clock_interval_to_deadline(NVRM_NB_STEP_US, kMicrosecondScale, &dl);
++            IOLockLock(l); IOLockSleepDeadline(l, &never, dl, THREAD_UNINT); IOLockUnlock(l);
++        } else IOSleep(1);
++        if (nvFamLock(a, true)) { OSAddAtomic64(1, &gCntSceLockWaits); return true; }
++    }
++}
++// This frame's newest pixels are out of reach. True = copy the system memory as it is; false = the previous picture stays.
++static bool nvAccelFrameMissed(unsigned head)
++{
++    const unsigned held = ++gIopCopyHeld[head];
++    if (nvrm_nb_after_miss(gScanoutCe, held) == NVRM_NB_COPY_ANYWAY) { gIopCopyHeld[head] = 0; return true; }
++    if (held % 5 == 0) OSAddAtomic64(1, &gCntSceStaleAvoided);
++    OSAddAtomic64(1, &gCntIopCopySkip);
++    return false;
++}
+ static bool nvAccelSurfCopyReady(IOSurface *s, unsigned head)
+ {
+     NVAccel *a = NVAccel::forDisplay();
+@@ -2696,7 +2746,8 @@
+     bool ready = !nvSVPend(id, 2);
+     if (!ready) {
+         bool locked = false;
+-        for (unsigned i = 0; i < 8 && !(locked = nvFamLock(a, true)); i++) IOSleep(1);
++        if (gScanoutCe) locked = nvFamLockFrame(a);
++        else for (unsigned i = 0; i < 8 && !(locked = nvFamLock(a, true)); i++) IOSleep(1);
+         if (locked) {
+             void *cache = _ZN22IOGraphicsAccelerator223deviceCacheForIOSurfaceEP9IOSurfacej((void *)a, (void *)s, 0);
+             OSObject *ctx = cache ? *(OSObject *volatile *)((unsigned char *)cache + 0x20) : nullptr;
+@@ -2712,67 +2763,72 @@
+     }
+     if (head >= kNvMaxFB) return true;
+     if (ready) { gIopCopyHeld[head] = 0; return true; }
+-    if (++gIopCopyHeld[head] > 4) { gIopCopyHeld[head] = 0; return true; }
+-    OSAddAtomic64(1, &gCntIopCopySkip);
+-    return false;
++    return nvAccelFrameMissed(head);
+ }
+ 
+ // The frame's newest pixels are in VRAM and so is the scan-out buffer: the copy engine moves them there in one run
+-// (nvrm_ce_copy_vram) instead of VRAM -> staging -> surface -> BAR1 with the CPU. Returns false when the CPU copy must take
++// (nvrm_ce_copy_vram) instead of VRAM -> staging -> surface -> BAR1 with the CPU. Returns kSceNotMine when the CPU copy must take
+ // the frame; asking the framebuffer a second time then is fine (it finds its mark untouched and hands out the same buffer).
+ // The surface stays marked "newest in VRAM", as after a zero-copy flip, so a CPU reader still gets its page-off.
+-// The accelerator lock is held over the copy, because it keeps the surface's VRAM from being freed; that is shorter than
+-// before, when it covered the page-off. It is not held while the framebuffer waits for a vblank.
+-static bool nvAccelScanoutCe(NVDisplayPipe *pipe, IOService *fb, unsigned head, IOSurface *s)
++// `own` is the transaction's resource. The transaction holds it until performTransaction returns, and with it the VRAM, so the copy
++// runs without the accelerator lock (nvrm_noblack.h says why it must). Only a frame without a usable resource takes the lock.
++static int nvAccelScanoutCe(NVDisplayPipe *pipe, IOService *fb, unsigned head, IOSurface *s, NVResource *own)
+ {
+     static unsigned fails, logs;
+-    if (fails >= 3 || !pipe || !fb || !s || head >= kNvMaxFB || gIopFlipped[head] || !fb->metaCast("NVRMNVDAFramebuffer")) return false;
++    if (fails >= 3 || !pipe || !fb || !s || head >= kNvMaxFB || gIopFlipped[head] || !fb->metaCast("NVRMNVDAFramebuffer")) return kSceNotMine;
+     NVAccel *a = NVAccel::resolve(pipe->fAccel);
+     const unsigned id = s->getSurfaceID();
+-    if (!a || s->getPixelFormat() != NV_IOP_FMT_BGRA || !nvSVPend(id, 2, nullptr)) { OSAddAtomic64(1, &gCntSceSkips); return false; }
++    if (!a || s->getPixelFormat() != NV_IOP_FMT_BGRA || !nvSVPend(id, 2, nullptr)) { OSAddAtomic64(1, &gCntSceSkips); return kSceNotMine; }
+     nvSurfWaitReady(id);
+     struct NVRMVramRequest q; nvSVZero(&q, sizeof q); q.version = NVRM_VRAM_ABI_VERSION;
+-    if (a->askFramebufferForScanout(&q, fb) != kIOReturnSuccess || !q.handle) { OSAddAtomic64(1, &gCntSceSkips); return false; }
++    if (a->askFramebufferForScanout(&q, fb) != kIOReturnSuccess || !q.handle) { OSAddAtomic64(1, &gCntSceSkips); return kSceNotMine; }
+     struct nvrm_sce_frame f; nvSVZero(&f, sizeof f);
+     f.width = s->getWidth(); f.height = s->getHeight(); f.pitch = s->getBytesPerRow(); f.bgra = 1;
+     f.dstWidth = q.width; f.dstHeight = q.height; f.dstPitch = q.pitch;
+     f.dstHasOffset = (q.flags & NVRM_VRAM_SCANOUT_OFFSET) != 0; f.dst30bit = (q.flags & NVRM_VRAM_SCANOUT_30BIT) != 0;
+-    bool locked = false;
+-    for (unsigned i = 0; i < 8 && !(locked = nvFamLock(a, true)); i++) IOSleep(1);
+-    if (!locked) { OSAddAtomic64(1, &gCntSceSkips); return false; }
+-    void *cache = _ZN22IOGraphicsAccelerator223deviceCacheForIOSurfaceEP9IOSurfacej((void *)a, (void *)s, 0);
+-    NVResource *res = OSDynamicCast(NVResource, cache ? *(OSObject *volatile *)((unsigned char *)cache + 0x20) : nullptr);
++    void *cache = nullptr; NVResource *res = own;
++    const bool locked = !nvrm_nb_lockfree(own, nvSVPendOwner(id));
++    if (locked) {
++        if (!nvFamLockFrame(a)) {   // the CPU copy needs the same lock, so it could not take this frame either
++            OSAddAtomic64(1, &gCntSceSkips); OSAddAtomic64(1, &gCntSceLockMiss);
++            nvAccelFrameMissed(head);
++            return kSceHeld;
++        }
++        cache = _ZN22IOGraphicsAccelerator223deviceCacheForIOSurfaceEP9IOSurfacej((void *)a, (void *)s, 0);
++        res = OSDynamicCast(NVResource, cache ? *(OSObject *volatile *)((unsigned char *)cache + 0x20) : nullptr);
++    }
+     NVVidMemory *vm = res ? nvres_vidmem(res) : nullptr;
+     volatile unsigned short *valid = res ? *(unsigned short *volatile *)((volatile unsigned char *)res + kNvResValid) : nullptr;
+     struct NVRMRmHandles h; nvSVZero(&h, sizeof h);
+     struct NVRMSurfCeVram c; nvSVZero(&c, sizeof c);
+     int why = -1;
+-    if (vm && vm->fRmHandle && !vm->fScanout && valid && !(valid[0] & 1u) && (valid[6] & 1u) && nvAccelResPluginWrote(res)
++    void *const kmem = vm ? vm->fRmHandle : nullptr;   // read once: without the lock the family may park the VRAM meanwhile (it stays allocated)
++    if (kmem && !vm->fScanout && valid && !(valid[0] & 1u) && (valid[6] & 1u) && nvAccelResPluginWrote(res)
+         && nvAccelRmHandles(pipe->fAccel, &h)) {
+         f.vramBytes = vm->fBytes;
+         why = nvrm_sce_check(&f, &c.length);
+     }
+     if (why == NVRM_SCE_OK) {
+         c.version = NVRM_SS_RM_VERSION; c.status = NVRM_SS_OFF; c.kapiDevice = h.kapiDevice;
+-        c.kapiSrc = vm->fRmHandle; c.kapiDst = q.handle; c.dstOffset = q.mappedTotal;
++        c.kapiSrc = kmem; c.kapiDst = q.handle; c.dstOffset = q.mappedTotal;
+         IOService *nvrm = nvAccelNVRM(pipe->fAccel);
+         const OSSymbol *sym = OSSymbol::withCStringNoCopy(NVRM_SS_FN_CEVRAM);
+         if (nvrm && sym) nvrm->callPlatformFunction(sym, false, &c, nullptr, nullptr, nullptr);
+         if (sym) sym->release();
+     }
+     if (cache) ((OSObject *)cache)->release();
+-    nvFamUnlock(a);
++    if (locked) nvFamUnlock(a); else OSAddAtomic64(1, &gCntSceLockfree);
+     if (why != NVRM_SCE_OK) {
+         if (logs < 4) { logs++; ALOG("scanout-ce: surface 0x%x left to the CPU copy (reason %d)", id, why); }
+         OSAddAtomic64(1, &gCntSceSkips);
+-        return false;
++        return kSceNotMine;
+     }
+     if (c.status) {
+         // a copy that timed out may still land later: never again this boot. Anything else gets two more tries.
+         fails = c.status == 0x65u ? 3 : fails + 1;
+         OSAddAtomic64(1, &gCntSceFails);
+         ALOG("scanout-ce: copy of surface 0x%x failed (0x%x after %llu us)%s", id, c.status, c.usec, fails >= 3 ? " -- off, the CPU copies again" : "");
+-        return false;
++        return kSceNotMine;
+     }
+     fails = 0;
+     gIopCopyHeld[head] = 0;
+@@ -2780,7 +2836,7 @@
+     if ((SInt64)c.usec > gSceUsMax) gSceUsMax = (SInt64)c.usec;
+     if (OSAddAtomic64(1, &gCntSceFrames) == 0)
+         ALOG("scanout-ce: first frame written by the copy engine (%llu bytes at +0x%llx, %llu us)", c.length, c.dstOffset, c.usec);
+-    return true;
++    return kSceDone;
+ }
+ 
+ // nmflatskip: 64 samples of the surface's system-memory copy. Judged only when that copy is the newest one (no page-off

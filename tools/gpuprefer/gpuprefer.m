@@ -16,6 +16,7 @@
 // refused pipelines; GPUPREFER_TESSLOG=1 logs the buffers of the first GL tessellation dispatches (debug);
 // GPUPREFER_XLATE=<dylib> loads another translator build in this process (testing); GPUPREFER_GLSYNC=0 stops Apple GL's
 // frame hand-over from waiting for the GPU (on by default, see glSyncInstall).
+// GPUPREFER_GLSYNC=swap | all: older ways to wait for the GPU, see glSyncInstall; GPUPREFER_VSYNC=0 ignores vsync (measuring only).
 // GL tessellation needs the translator built 2026-11-20 or later (nvmtl_translate_set_kernel_stage_in_ext); with an
 // older translator that part stays off and the bridge behaves as before.
 
@@ -33,6 +34,7 @@
 #include <objc/message.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -297,6 +299,23 @@ static const struct { const char *version, *uuid; } kGLKernelBuilds[] = {
     // that + tools/nvrtd3/plugin-lazy32.patch (2026-12-06, T2000 runtime power-off): macro calls at the top of NVMTLDevice
     // methods and the lazy Vulkan device in nvmtl_vk.c; the two functions above are untouched
     { "3.2+resset+lazy", "20FD2AA7-EF5A-3232-BC19-E52E74DFB2C3" },
+    // that + tools/nvsurfin/surfin-ws.patch (2026-12-17, WindowServer surface-in: held private images, no wait for the
+    // copy); NVMTLDevice.m surface cache, nvmtl_vk.c write_host, NVMTLTexture dealloc; the two functions above are untouched
+    { "3.2+resset+lazy+surfin", "6EB566D9-2A1B-37BF-A2CE-D389ED56B0F2" },
+    // Same GL bridge, with simulator-only IOSurface scheduling.
+    { "3.2+resset+lazy+surfin+sim", "7535BE47-E1B2-309A-8029-13FB574C013B" },
+    // that + tools/nvxsurf/partial.patch (2026-12-21, simulator partial redraws): compute setTexture/dispatch barrier and
+    // the schedule policy header only; the two functions above are untouched
+    { "3.2+resset+lazy+surfin+sim+partial", "882CE805-F4F2-314E-8A1B-260828A05F0A" },
+    // that + tools/nvtex/plugin-texture.patch (2026-12-21, texture fixes): storage views of mip levels, the A8/BGR5A1 formats;
+    // the two functions above are untouched
+    { "3.2+resset+lazy+surfin+sim+partial+tex", "58361242-6F1B-3756-89B5-948B5918FBB3" },
+    // that + tools/nvtess/plugin-stagein.patch (2026-12-22): the plugin delivers the compute stage-in region, index buffer and
+    // misaligned offsets itself (glTessInstall steps aside); the two functions above are untouched
+    { "3.2+resset+lazy+surfin+sim+partial+tex+stagein", "4973F23A-6D85-333C-A5D6-B51BC51BED0C" },
+#ifdef GLK_LOCAL_BUILD   // the build made last by tools/nvplugin/build.sh, which checks that both functions still look like this
+    { "3.2+nvplugin", GLK_LOCAL_BUILD },
+#endif
 };
 
 static const uint8_t *imageUUID(const struct mach_header_64 *mh) {
@@ -415,6 +434,10 @@ static void glTessInstall(void) {
     if (!gStageInExt) { logf_("GL tessellation: this translator has no nvmtl_translate_set_kernel_stage_in_ext - off"); return; }
     Class c = objc_getClass("NVMTLComputeCommandEncoder");
     if (!c) { gStageInExt = NULL; logf_("GL tessellation: no NVMTLComputeCommandEncoder - off"); return; }
+    if (class_getInstanceMethod(c, sel_registerName("nvmtlStageInBind:"))) {
+        gStageInExt = NULL;   // this plugin does all of it (tools/nvtess), for every kernel and not only Apple GL's
+        logf_("GL tessellation: stage-in is delivered by the driver"); return;
+    }
     struct { SEL sel; IMP imp; } m[2] = { { @selector(setStageInRegion:), (IMP)my_setStageInRegion },
                                           { @selector(setStageInRegionWithIndirectBuffer:indirectBufferOffset:), (IMP)my_setStageInRegionIndirect } };
     for (int i = 0; i < 2; i++) {
@@ -711,25 +734,171 @@ static void pipeLogInstall(void) {
 // panel, the compositor can take the surface before the frame is finished and show what an older frame left in it
 // (2026-11-20: Subnautica's menu water jumping back in time; gone with this, confirmed by the user). That call also waits
 // for completion now: about one wait per frame in Subnautica (~4.6 ms blocked in the swap, menu ~47 fps).
+//
+// 2026-12-22: the game's GL thread no longer stands still for that. Two parts:
+// - Apple GL calls the same method in the middle of a frame too, from every glBlitFramebuffer (Half-Life and Portal: ~40 %
+//   of the GL thread stood there). A committed buffer is now only remembered (the newest per queue; a queue finishes its
+//   buffers in order).
+// - AppKit hands a frame over in -[NSCGLSurface flushRect:]: it draws it into a surface of a pool and puts that into the
+//   window's image queue (CAImageQueueInsertImage), where the window server takes it. Only that last call has to come after
+//   the GPU. It is made on a queue of our own once the remembered buffers are finished, while the game already records the
+//   next frame. Before AppKit next touches the image queue (flushRect:, synchronize, setSize:, dealloc) the outstanding
+//   frame is waited for, so AppKit always finds the queue as if the call had been made in place, and never more than one
+//   frame is outstanding. The picture reaches the screen no later than before.
+// A frame that goes with a Core Animation transaction (flags >= 4) is handed over in place. If AppKit's call does not come
+// through here (not interposed) or a method is missing, the frame is waited for in -[NSIOAccelSurface frontBuffer], or, without
+// that one, at every commit. GPUPREFER_GLSYNC=all: every commit waits, as before; =swap: the hand-over waits in place; =0: none.
+enum { SYNC_OFF, SYNC_LATER, SYNC_SWAP, SYNC_ALL };
 static int gGLSync;
-static _Atomic unsigned long gGLSyncCalls;
+static _Atomic unsigned long gFramesLater, gFramesWaited, gMidFrame;
+static _Atomic int gInsertSeen;   // AppKit's CAImageQueueInsertImage comes through my_insertImage
+static __thread int gInFlushRect;
+static pthread_mutex_t gPendLock = PTHREAD_MUTEX_INITIALIZER;
+enum { PEND_MAX = 8 };
+static struct { id queue, cb; } gPend[PEND_MAX];   // cb retained; queue only compared (the buffer keeps it alive)
 static BOOL (*origCommitWait)(id, SEL);
+static id (*origFrontBuffer)(id, SEL);
+static void (*origFlushRect)(id, SEL, CGRect), (*origSetSize)(id, SEL, CGSize), (*origSurfDealloc)(id, SEL), (*origSynchronize)(id, SEL);
+static int gNoVsync;   // GPUPREFER_VSYNC=0 (measuring only): frames are handed over without waiting for the display
+static dispatch_queue_t gLaterQ;
+static dispatch_group_t gLaterG;
+
+static _Atomic uint64_t gDrainNs, gGpuNs;   // for the frame log: waited since the last frame, by the GL thread and by the hand-over queue
+static uint64_t nowNs(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW); }
+
+static void waitDone(id cb) { ((void (*)(id, SEL))objc_msgSend)(cb, @selector(waitUntilCompleted)); }
+static void pendAdd(id cb) {
+    id queue = ((id (*)(id, SEL))objc_msgSend)(cb, @selector(commandQueue)), old = nil;
+    pthread_mutex_lock(&gPendLock);
+    int slot = -1;
+    for (int i = 0; i < PEND_MAX && slot < 0; i++) if (gPend[i].cb && gPend[i].queue == queue) slot = i;
+    for (int i = 0; i < PEND_MAX && slot < 0; i++) if (!gPend[i].cb) slot = i;
+    if (slot >= 0) { old = gPend[slot].cb; gPend[slot].queue = queue; gPend[slot].cb = [cb retain]; }
+    pthread_mutex_unlock(&gPendLock);
+    [old release];
+    if (slot < 0) waitDone(cb); else gMidFrame++;
+}
+static int pendTake(id cb[PEND_MAX]) {
+    int n = 0;
+    pthread_mutex_lock(&gPendLock);
+    for (int i = 0; i < PEND_MAX; i++) if (gPend[i].cb) { cb[n++] = gPend[i].cb; gPend[i].cb = gPend[i].queue = nil; }
+    pthread_mutex_unlock(&gPendLock);
+    return n;
+}
+static void pendWait(void) {
+    id cb[PEND_MAX]; int n = pendTake(cb);
+    for (int i = 0; i < n; i++) { waitDone(cb[i]); [cb[i] release]; }
+    if (n && ++gFramesWaited == 1) logf_("GL swap sync: first frame waited for in place");
+}
 static BOOL my_commitWait(id self, SEL sel) {
     BOOL ok = origCommitWait(self, sel);
-    ((void (*)(id, SEL))objc_msgSend)(self, @selector(waitUntilCompleted));
-    unsigned long n = ++gGLSyncCalls;
-    if (n == 1 || n == 1000 || n == 10000) logf_("GL swap sync: %lu hand-overs waited for", n);
+    if (gGLSync != SYNC_ALL) { pendAdd(self); return ok; }
+    waitDone(self);
     return ok && ((MTLCommandBufferStatus (*)(id, SEL))objc_msgSend)(self, @selector(status)) != MTLCommandBufferStatusError;
 }
+static id my_frontBuffer(id self, SEL sel) {
+    id r = origFrontBuffer(self, sel);
+    if (gGLSync == SYNC_SWAP || !gInFlushRect || !gInsertSeen) pendWait();
+    return r;
+}
+
+// The outstanding frame, if there is one, is in its image queue when this returns.
+static void laterDrain(void) {
+    if (!gLaterG) return;
+    uint64_t t = nowNs();
+    dispatch_group_wait(gLaterG, DISPATCH_TIME_FOREVER);
+    gDrainNs += nowNs() - t;
+}
+
+typedef void (*ReleaseFn)(uint32_t type, uint64_t image, void *info);
+extern bool CAImageQueueInsertImage(CFTypeRef queue, double t, uint32_t type, uint64_t image, uint32_t flags, ReleaseFn release, void *info);
+// A hand-over the image queue refused (it was full, or its window is gone): AppKit's release call for it is made at the next
+// flushRect: of any surface, on that thread and under AppKit's lock, as AppKit's own release calls are.
+static struct { ReleaseFn fn; uint32_t type; uint64_t image; void *info; } gRefused[PEND_MAX];
+static int gNRefused;   // under gPendLock
+
+static void my_synchronize(id self, SEL sel) { laterDrain(); if (!gNoVsync) origSynchronize(self, sel); }
+static void hookSynchronize(void) {   // at the first frame: after the plugin's own replacement (NVMTLGLVBlank.m), so this one runs first
+    Class c = objc_getClass("NSCGLSurface");
+    Method m = c ? class_getInstanceMethod(c, sel_registerName("synchronize")) : NULL;
+    if (!m) { gGLSync = SYNC_SWAP; logf_("GL swap sync: AppKit's synchronize not found, frames are waited for in place"); return; }
+    origSynchronize = (void (*)(id, SEL))method_getImplementation(m);
+    method_setImplementation(m, (IMP)my_synchronize);
+    if (gNoVsync) logf_("vsync off (GPUPREFER_VSYNC=0)");
+}
+
+static bool my_insertImage(CFTypeRef queue, double t, uint32_t type, uint64_t image, uint32_t flags, ReleaseFn release, void *info) {
+    if (!gInFlushRect || !origCommitWait) return CAImageQueueInsertImage(queue, t, type, image, flags, release, info);
+    static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, hookSynchronize);
+    gInsertSeen = 1;
+    if (gGLSync != SYNC_LATER || flags >= 4) { pendWait(); return CAImageQueueInsertImage(queue, t, type, image, flags, release, info); }
+    id cbs[PEND_MAX]; int n = pendTake(cbs);
+    if (!n) return CAImageQueueInsertImage(queue, t, type, image, flags, release, info);   // nothing of ours in it (Intel GPU)
+    id *cb = malloc(sizeof cbs); memcpy(cb, cbs, sizeof cbs);
+    CFRetain(queue);
+    dispatch_group_async(gLaterG, gLaterQ, ^{
+        uint64_t t0 = nowNs();
+        for (int i = 0; i < n; i++) { waitDone(cb[i]); [cb[i] release]; }
+        gGpuNs += nowNs() - t0;
+        free(cb);
+        if (!CAImageQueueInsertImage(queue, t, type, image, flags, release, info)) {
+            pthread_mutex_lock(&gPendLock);
+            if (gNRefused < PEND_MAX) { gRefused[gNRefused].fn = release; gRefused[gNRefused].type = type; gRefused[gNRefused].image = image; gRefused[gNRefused++].info = info; }
+            pthread_mutex_unlock(&gPendLock);
+            static int said; if (said++ < 4) logf_("GL swap sync: the window's image queue refused a frame");
+        }
+        CFRelease(queue);
+        unsigned long k = ++gFramesLater;
+        if (k == 1 || k == 1000 || k == 10000) logf_("GL swap sync: %lu frames handed over when the GPU was done, %lu waited for in place, %lu commits", k, (unsigned long)gFramesWaited, (unsigned long)gMidFrame);
+    });
+    // AppKit's release call for a refused frame, now that its lock is held
+    if (gNRefused) {
+        typeof(gRefused[0]) r[PEND_MAX]; pthread_mutex_lock(&gPendLock); int k = gNRefused; memcpy(r, gRefused, sizeof r); gNRefused = 0; pthread_mutex_unlock(&gPendLock);
+        for (int i = 0; i < k; i++) if (r[i].fn) r[i].fn(r[i].type, r[i].image, r[i].info);
+    }
+    return true;
+}
+INTERPOSE(my_insertImage, CAImageQueueInsertImage)
+
+static void my_flushRect(id self, SEL sel, CGRect r) {
+    laterDrain();
+    gInFlushRect++;
+    origFlushRect(self, sel, r);
+    gInFlushRect--;
+}
+static void my_setSize(id self, SEL sel, CGSize z) { laterDrain(); origSetSize(self, sel, z); }
+static void my_surfDealloc(id self, SEL sel) { laterDrain(); origSurfDealloc(self, sel); }
+
 static void glSyncInstall(void) {
     static int done;
     if (!gGLSync || done) return;
-    Class c = objc_getClass("NVMTLCommandBuffer");
+    Class c = objc_getClass("NVMTLCommandBuffer"), as = objc_getClass("NSIOAccelSurface"), cs = objc_getClass("NSCGLSurface");
     Method m = c ? class_getInstanceMethod(c, @selector(commitAndWaitUntilSubmitted)) : NULL;
     if (!m) return;
     done = 1;
-    origCommitWait = (BOOL (*)(id, SEL))method_setImplementation(m, (IMP)my_commitWait);
-    logf_("GL swap sync on: commitAndWaitUntilSubmitted waits for the GPU (GPUPREFER_GLSYNC=0 turns it off)");
+    Method f = as ? class_getInstanceMethod(as, sel_registerName("frontBuffer")) : NULL;
+    char t[8] = ""; if (f) method_getReturnType(f, t, sizeof t);
+    if (!f || t[0] != '@' || method_getNumberOfArguments(f) != 2) gGLSync = SYNC_ALL;
+    if (gGLSync == SYNC_LATER || gGLSync == SYNC_SWAP) {
+        Method fr = cs ? class_getInstanceMethod(cs, sel_registerName("flushRect:")) : NULL, sz = cs ? class_getInstanceMethod(cs, @selector(setSize:)) : NULL;
+        Method de = cs ? class_getInstanceMethod(cs, @selector(dealloc)) : NULL;
+        const char *fe = fr ? method_getTypeEncoding(fr) : "", *se = sz ? method_getTypeEncoding(sz) : "";
+        if (strstr(fe, "@0:8{CGRect=") && strstr(se, "@0:8{CGSize=") && de) {
+            gLaterG = dispatch_group_create();
+            gLaterQ = dispatch_queue_create("gpuprefer.handover", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+            origSetSize = (void (*)(id, SEL, CGSize))method_getImplementation(sz);
+            origSurfDealloc = (void (*)(id, SEL))method_getImplementation(de);
+            origFlushRect = (void (*)(id, SEL, CGRect))method_getImplementation(fr);
+            method_setImplementation(sz, (IMP)my_setSize); method_setImplementation(de, (IMP)my_surfDealloc); method_setImplementation(fr, (IMP)my_flushRect);
+        } else gGLSync = SYNC_SWAP;
+        origFrontBuffer = (id (*)(id, SEL))method_getImplementation(f);
+        method_setImplementation(f, (IMP)my_frontBuffer);
+    }
+    origCommitWait = (BOOL (*)(id, SEL))method_getImplementation(m);
+    method_setImplementation(m, (IMP)my_commitWait);
+    logf_("GL swap sync on: %s (GPUPREFER_GLSYNC=0 turns it off, =swap waits in place, =all at every commit)",
+          gGLSync == SYNC_LATER ? "a frame is handed over when the GPU is done, the game goes on" :
+          gGLSync == SYNC_SWAP ? "the frame hand-over waits for the GPU" : "commitAndWaitUntilSubmitted waits for the GPU");
 }
 
 static void *my_dlopen(const char *path, int mode) {
@@ -754,26 +923,31 @@ INTERPOSE(my_dlopen, dlopen)
 // Frame-time log (opt-in, GPUPREFER_FRAMELOG=<csv path>): one line per OpenGL buffer swap with the time since the
 // previous swap and the time the swap call itself blocked. Covers -[NSOpenGLContext flushBuffer] (swizzled) and
 // CGLFlushDrawable (interposed); a flushBuffer that calls CGLFlushDrawable inside is counted once.
-static FILE *gFrameLog;
+static FILE *gFrameLog;                 // opened at the first frame: tools the game starts (sh, sw_vers) must not empty it
+static const char *gFrameLogPath;
 static pthread_mutex_t gFrameLock = PTHREAD_MUTEX_INITIALIZER;
 static __thread int gInFlush;
 static uint64_t gPrevFlush;
 static unsigned long gFrames;
 
-static uint64_t nowNs(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW); }
-
 static void frameNote(uint64_t t0, uint64_t t1) {
     pthread_mutex_lock(&gFrameLock);
+    if (!gFrameLog) {
+        gFrameLog = fopen(gFrameLogPath, "w");
+        if (!gFrameLog) { logf_("frame log: cannot open %s", gFrameLogPath); gFrameLogPath = NULL; pthread_mutex_unlock(&gFrameLock); return; }
+        setvbuf(gFrameLog, NULL, _IOFBF, 1 << 16);
+        fprintf(gFrameLog, "frame,t_ms,interval_ms,swap_ms,drain_ms,gpu_ms\n");
+    }
     if (gPrevFlush)
-        fprintf(gFrameLog, "%lu,%.3f,%.3f,%.3f\n", gFrames, (double)t0 / 1e6, (double)(t0 - gPrevFlush) / 1e6,
-                (double)(t1 - t0) / 1e6);
+        fprintf(gFrameLog, "%lu,%.3f,%.3f,%.3f,%.3f,%.3f\n", gFrames, (double)t0 / 1e6, (double)(t0 - gPrevFlush) / 1e6,
+                (double)(t1 - t0) / 1e6, (double)atomic_exchange(&gDrainNs, 0) / 1e6, (double)atomic_exchange(&gGpuNs, 0) / 1e6);
     gPrevFlush = t0;
     if (++gFrames % 120 == 0) fflush(gFrameLog);
     pthread_mutex_unlock(&gFrameLock);
 }
 
 static CGLError my_CGLFlushDrawable(CGLContextObj ctx) {
-    if (!gFrameLog || gInFlush) return CGLFlushDrawable(ctx);
+    if (!gFrameLogPath || gInFlush) return CGLFlushDrawable(ctx);
     gInFlush = 1;
     uint64_t t0 = nowNs();
     CGLError e = CGLFlushDrawable(ctx);
@@ -785,7 +959,7 @@ INTERPOSE(my_CGLFlushDrawable, CGLFlushDrawable)
 
 static void (*origFlushBuffer)(id, SEL);
 static void my_flushBuffer(id self, SEL sel) {
-    if (!gFrameLog || gInFlush) { origFlushBuffer(self, sel); return; }
+    if (!gFrameLogPath || gInFlush) { origFlushBuffer(self, sel); return; }
     gInFlush = 1;
     uint64_t t0 = nowNs();
     origFlushBuffer(self, sel);
@@ -803,10 +977,7 @@ static void frameLogExit(void) {
 static void frameLogInit(void) {
     const char *p = getenv("GPUPREFER_FRAMELOG");
     if (!p || !*p) return;
-    gFrameLog = fopen(p, "w");
-    if (!gFrameLog) { logf_("frame log: cannot open %s", p); return; }
-    setvbuf(gFrameLog, NULL, _IOFBF, 1 << 16);
-    fprintf(gFrameLog, "frame,t_ms,interval_ms,swap_ms\n");
+    gFrameLogPath = p;
     Class cls = objc_getClass("NSOpenGLContext");
     Method m = cls ? class_getInstanceMethod(cls, @selector(flushBuffer)) : NULL;
     if (m) origFlushBuffer = (void (*)(id, SEL))method_setImplementation(m, (IMP)my_flushBuffer);
@@ -831,7 +1002,9 @@ __attribute__((constructor)) static void gpuprefer_init(void) {
     const char *tl = getenv("GPUPREFER_TESSLOG");
     gTessLog = tl && *tl && strcmp(tl, "0") != 0;
     const char *gs = getenv("GPUPREFER_GLSYNC");
-    gGLSync = !(gs && strcmp(gs, "0") == 0);   // on unless GPUPREFER_GLSYNC=0
+    gGLSync = !gs || !*gs ? SYNC_LATER : !strcmp(gs, "0") ? SYNC_OFF : !strcmp(gs, "all") ? SYNC_ALL : !strcmp(gs, "swap") ? SYNC_SWAP : SYNC_LATER;
+    const char *vs = getenv("GPUPREFER_VSYNC");
+    gNoVsync = vs && strcmp(vs, "0") == 0;
     const char *gk = getenv("GPUPREFER_GLKERNEL");
     gGLKernel = !(gk && strcmp(gk, "0") == 0);   // on unless GPUPREFER_GLKERNEL=0 (it also stays off on any other plugin build)
     const char *xl = getenv("GPUPREFER_XLATE");

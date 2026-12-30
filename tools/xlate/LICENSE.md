@@ -9,6 +9,6 @@
   - `translator-3.2-port.patch`: the same fixes ported onto the 3.2 translator.
   - `translator-3.2-port-ext.patch`: on top of the 3.2 port; hands the stage-in extension to the large-stack translate
     thread, so Apple GL tessellation kernels are no longer refused (built, not installed).
-    thread, so Apple GL tessellation kernels are no longer refused (built and tested, not installed).
+  - `translator-3.2-sim.patch`: on top of the 3.2 port; shaders of the iOS Simulator (unions, texture selection, ASTC).
 - Everything else here (build, install and regression scripts, `xlrun.c`): this project's own code, MIT
   (`../../LICENSE`).

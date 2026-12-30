@@ -1,0 +1,915 @@
+--- a/translator/src/native/owned_cfg.rs
++++ b/translator/src/native/owned_cfg.rs
+@@ -3644,6 +3644,35 @@
+         ) if *mask == (spirv::ImageOperands::BIAS | spirv::ImageOperands::CONST_OFFSET) => {
+             lod_valid(*bias) && offset_valid(*offset)
+         }
++        // min_lod_clamp on an implicit-LOD sample: MinLod comes last, after the bias and the offset
++        (
++            Op::ImageSampleImplicitLod,
++            Some([Operand::ImageOperands(spirv::ImageOperands::MIN_LOD), Operand::IdRef(min_lod)]),
++        ) => lod_valid(*min_lod),
++        (
++            Op::ImageSampleImplicitLod,
++            Some([Operand::ImageOperands(mask), Operand::IdRef(bias), Operand::IdRef(min_lod)]),
++        ) if *mask == (spirv::ImageOperands::BIAS | spirv::ImageOperands::MIN_LOD) => {
++            lod_valid(*bias) && lod_valid(*min_lod)
++        }
++        (
++            Op::ImageSampleImplicitLod,
++            Some([Operand::ImageOperands(mask), Operand::IdRef(offset), Operand::IdRef(min_lod)]),
++        ) if *mask == (spirv::ImageOperands::CONST_OFFSET | spirv::ImageOperands::MIN_LOD) => {
++            offset_valid(*offset) && lod_valid(*min_lod)
++        }
++        (
++            Op::ImageSampleImplicitLod,
++            Some(
++                [Operand::ImageOperands(mask), Operand::IdRef(bias), Operand::IdRef(offset), Operand::IdRef(min_lod)],
++            ),
++        ) if *mask
++            == (spirv::ImageOperands::BIAS
++                | spirv::ImageOperands::CONST_OFFSET
++                | spirv::ImageOperands::MIN_LOD) =>
++        {
++            lod_valid(*bias) && offset_valid(*offset) && lod_valid(*min_lod)
++        }
+         (
+             Op::ImageSampleExplicitLod,
+             Some([Operand::ImageOperands(spirv::ImageOperands::LOD), Operand::IdRef(lod)]),
+--- a/translator/src/native/tests/textures.rs
++++ b/translator/src/native/tests/textures.rs
+@@ -2623,9 +2623,10 @@
+     let _ = std::fs::create_dir_all(&tmp);
+     let spv = crate::translate_sanitized_native(ll, Stage::Fragment, &tmp).expect("translate");
+     let asm = disassemble(&spv).expect("disassemble");
+-    assert!(asm.contains("OpImageSampleImplicitLod"), "{asm}");
++    // the texture unit compares each texel and filters the results; one filtered depth compared here gives hard edges
++    assert!(asm.contains("OpImageSampleDrefImplicitLod"), "{asm}");
+     assert!(asm.contains("OpConvertUToF"), "{asm}");
+-    assert!(asm.contains("OpFOrdLessThanEqual"), "{asm}");
++    assert!(!asm.contains("OpFOrdLessThanEqual"), "{asm}");
+     if std::process::Command::new("spirv-val")
+         .arg("--version")
+         .output()
+@@ -4262,6 +4263,95 @@
+     assert_eq!(image_fetch_count(&module), 4, "{asm}");
+     assert!(!asm.contains("OpImageDrefGather"), "{asm}");
+     assert!(asm.contains("OpFOrdGreaterThan"), "{asm}");
++}
++
++/// A kernel (or fragment function) with one texture at [[texture(3)]] and one `call`, whose AIR operands follow the texture.
++fn one_texture_call_asm(stage: Stage, call: &str, declare: &str, texture: &str, access: &str, label: &str) -> String {
++    let entry = if matches!(stage, Stage::Fragment) { "fragment" } else { "kernel" };
++    let ll = format!(
++        r#"
++target triple = "spirv-unknown-vulkan1.2"
++
++@__air_sampler_state = internal addrspace(2) constant [2 x i64] [i64 34901797601038921, i64 0], align 8
++
++define void @f(ptr addrspace(1) %tex, ptr addrspace(2) %b) {{
++entry:
++  %n = load i32, ptr addrspace(2) %b, align 4
++  {call}
++  ret void
++}}
++
++{declare}
++
++!air.{entry} = !{{!0}}
++!air.sampler_states = !{{!5}}
++!0 = !{{ptr @f, !1, !2}}
++!1 = !{{}}
++!2 = !{{!3, !4}}
++!3 = !{{i32 0, !"air.texture", !"air.location_index", i32 3, i32 1, !"air.{access}", !"air.arg_type_name", !"{texture}", !"air.arg_name", !"tex"}}
++!4 = !{{i32 1, !"air.buffer", !"air.buffer_size", i32 4, !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"b"}}
++!5 = !{{!"air.sampler_state", ptr addrspace(2) @__air_sampler_state}}
++"#
++    );
++    let tmp = std::env::temp_dir().join(format!("metal2vulkan_one_texture_{label}_{}", std::process::id()));
++    let _ = std::fs::create_dir_all(&tmp);
++    let spv = crate::translate_sanitized_native(&ll, stage, &tmp).expect("translate");
++    let _ = std::fs::remove_dir_all(&tmp);
++    disassemble(&spv).expect("disassemble")
++}
++
++#[test]
++fn native_write_to_a_mip_level_uses_that_levels_own_image() {
++    let write = |lod: &str, label: &str| {
++        one_texture_call_asm(
++            Stage::Kernel,
++            &format!("call void @air.write_texture_2d.v4f32(ptr addrspace(1) %tex, <2 x i32> <i32 1, i32 2>, <4 x float> zeroinitializer, i32 {lod}, i32 2)"),
++            "declare void @air.write_texture_2d.v4f32(ptr addrspace(1), <2 x i32>, <4 x float>, i32, i32)",
++            "texture2d<float, write>",
++            "write",
++            label,
++        )
++    };
++    let zero = write("0", "level0");
++    assert!(!zero.contains("nvmtl.level") && zero.matches("OpImageWrite").count() == 1, "{zero}");
++    let one = write("1", "level1");
++    assert!(one.contains("\"nvmtl.level.3.1\""), "{one}");
++    assert_eq!(one.matches("OpImageWrite").count(), 1, "{one}");
++    let any = write("%n", "level_n");
++    assert_eq!(any.matches("OpImageWrite").count(), crate::reflect::MAX_TEXTURE_LEVELS as usize, "{any}");
++    assert_eq!(any.matches("\"nvmtl.level.3.").count(), crate::reflect::MAX_TEXTURE_LEVELS as usize - 1, "{any}");
++}
++
++#[test]
++fn native_min_lod_clamp_reaches_an_implicit_lod_sample() {
++    let sample = |stage: Stage, label: &str| {
++        one_texture_call_asm(
++            stage,
++            "%s = call { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1) %tex, ptr addrspace(2) @__air_sampler_state, <2 x float> <float 5.000000e-01, float 5.000000e-01>, i1 true, <2 x i32> zeroinitializer, i1 false, float 0.000000e+00, float 2.000000e+00, i32 0)",
++            "declare { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1), ptr addrspace(2), <2 x float>, i1, <2 x i32>, i1, float, float, i32)",
++            "texture2d<float, sample>",
++            "sample",
++            label,
++        )
++    };
++    let fragment = sample(Stage::Fragment, "min_lod_fragment");
++    assert!(fragment.contains("OpCapability MinLod") && fragment.contains("MinLod %"), "{fragment}");
++    // no derivatives in a kernel: the clamp is the level itself
++    let kernel = sample(Stage::Kernel, "min_lod_kernel");
++    assert!(kernel.contains("OpImageSampleExplicitLod") && kernel.contains("FMax"), "{kernel}");
++}
++
++#[test]
++fn native_cube_gather_is_an_image_gather() {
++    let asm = one_texture_call_asm(
++        Stage::Kernel,
++        "%s = call { <4 x float>, i8 } @air.gather_texture_cube_array.v4f32(ptr addrspace(1) %tex, ptr addrspace(2) @__air_sampler_state, <3 x float> <float 1.000000e+00, float 0.000000e+00, float 0.000000e+00>, i32 %n, i32 2, i32 0)",
++        "declare { <4 x float>, i8 } @air.gather_texture_cube_array.v4f32(ptr addrspace(1), ptr addrspace(2), <3 x float>, i32, i32, i32)",
++        "texturecube_array<float, sample>",
++        "sample",
++        "cube_gather",
++    );
++    assert_eq!(asm.matches("OpImageGather").count(), 1, "{asm}");
+ }
+ 
+ fn image_fetch_count(module: &crate::spirv_module::Module) -> usize {
+--- a/translator/src/passes/air_calls/images/gather.rs
++++ b/translator/src/passes/air_calls/images/gather.rs
+@@ -12,6 +12,19 @@
+         (Some(r), Some(t)) => (r, t),
+         _ => return Err("air.gather_texture has no result".into()),
+     };
++    if name.starts_with("air.gather_texture_cube") {
++        // texture, sampler, direction, [slice,] component, i32: a cube gather takes no offset
++        let arrayed = name.starts_with("air.gather_texture_cube_array.");
++        let (layer, component) = if arrayed {
++            (args.get(3).copied(), args.get(4).copied())
++        } else {
++            (None, args.get(3).copied())
++        };
++        let component = component.ok_or("air.gather_texture_cube missing slice/component")?;
++        return lower_gather_cube(
++            ctx, name, res, rty, args[0], args[1], args[2], arrayed, layer, component, v4,
++        );
++    }
+     if args.len() < 6 {
+         return Err("air.gather_texture missing texture/sampler/coord/offset/component".into());
+     }
+@@ -53,6 +66,18 @@
+         (Some(r), Some(t)) => (r, t),
+         _ => return Err("air.gather_depth has no result".into()),
+     };
++    if name.starts_with("air.gather_depth_cube") {
++        // texture, sampler, coordinate-space flag, direction, [slice,] i32
++        let arrayed = name.starts_with("air.gather_depth_cube_array.");
++        if args.len() < if arrayed { 5 } else { 4 } {
++            return Err("air.gather_depth_cube missing direction/slice".into());
++        }
++        let layer = arrayed.then(|| args[4]);
++        let component = ctx.const_uint(0);
++        return lower_gather_cube(
++            ctx, name, res, rty, args[0], args[1], args[3], arrayed, layer, component, v4,
++        );
++    }
+     if args.len() < 7 {
+         return Err("air.gather_depth missing texture/sampler/coord/offset".into());
+     }
+@@ -157,11 +182,20 @@
+                 "air.gather_compare_depth requires a sampler with comparison enabled".into(),
+             );
+         }
++        if dim != Dim::Dim2D && state.uses_pixel_coordinates() {
++            return Err("air.gather_compare_depth on a cube takes no pixel coordinates".into());
++        }
++    }
++    // The bound sampler carries a constexpr sampler's compare function too, so a cube compares in the texture unit; the 2D
++    // forms keep the comparison in the shader, which gives the same four 0/1 values.
++    if let Some(state) = sampler_state.filter(|state| {
++        dim == Dim::Dim2D || state.compare_function == crate::reflect::SamplerCompareFunction::Never
++    }) {
++        use crate::reflect::SamplerCompareFunction as Cmp;
+         if dim != Dim::Dim2D {
+-            return Err(
+-                "air.gather_compare_depth with a known sampler state supports 2D textures only"
+-                    .into(),
+-            );
++            let v4f = ctx.ty_vecf(4);
++            let zeros = const_null_of(ctx, v4f);
++            return finish_sample_result(ctx, res, rty, zeros, v4f, out);
+         }
+         // Gather the raw depths (component 0), then compare each lane: reference OP texel.
+         let v4f = ctx.ty_vecf(4);
+@@ -291,6 +325,75 @@
+         ops,
+     ));
+     finish_sample_result(ctx, res, rty, color, v4f, out)
++}
++
++/// `texturecube[_array]::gather` and `depthcube[_array]::gather`: OpImageGather with the direction (plus the slice of an
++/// array). The four texels come back in the 2D gather's order.
++#[allow(clippy::too_many_arguments)]
++fn lower_gather_cube(
++    ctx: &mut Ctx,
++    name: &str,
++    res: Word,
++    rty: Word,
++    texture: Word,
++    samp: Word,
++    coord: Word,
++    arrayed: bool,
++    layer: Option<Word>,
++    component: Word,
++    v4: Word,
++) -> Result<Vec<Instruction>, String> {
++    let mut img = resolve_image_value(ctx, texture);
++    if texture_operand_is_absent(ctx, img) {
++        if let Some(sampled_img) =
++            recovered_image_for_private_operand(ctx, img, name, ImageOperandUse::Sampled)
++        {
++            img = sampled_img;
++        } else {
++            return lower_null_texture_result(ctx, res, rty);
++        }
++    }
++    let mut out = vec![];
++    let img = load_image_if_pointer(ctx, img, &mut out);
++    let (_, _, fallback_comp) = image_shape_or_recorded(ctx, img);
++    let (img_ty, dim, image_arrayed, _) =
++        sampled_operand_image_info(ctx, img, Dim::DimCube, arrayed, fallback_comp);
++    if dim != Dim::DimCube || image_arrayed != arrayed {
++        return Err(format!("{name} on a {dim:?} texture (arrayed {image_arrayed})"));
++    }
++    if ctx
++        .sampler_states
++        .get(&samp)
++        .is_some_and(|state| state.uses_pixel_coordinates())
++    {
++        return Err(format!("{name} through a pixel-coordinate sampler"));
++    }
++    let coord = match layer {
++        Some(layer) => build_arrayed_sample_coord(ctx, 3, coord, layer, &mut out)?,
++        None => coord,
++    };
++    let gather_v4 = image_fetch_v4(ctx, img, v4);
++    let si_ty = ctx.ty_sampled_image(img_ty);
++    let samp = valid_sampler_value(ctx, samp, &mut out)?;
++    let si = ctx.module.fresh_id();
++    out.push(Instruction::new(
++        Op::SampledImage,
++        Some(si_ty),
++        Some(si),
++        vec![Operand::IdRef(img), Operand::IdRef(samp)],
++    ));
++    let color = ctx.module.fresh_id();
++    out.push(Instruction::new(
++        Op::ImageGather,
++        Some(gather_v4),
++        Some(color),
++        vec![
++            Operand::IdRef(si),
++            Operand::IdRef(coord),
++            Operand::IdRef(component),
++        ],
++    ));
++    finish_sample_result(ctx, res, rty, color, gather_v4, out)
+ }
+ 
+ #[allow(clippy::too_many_arguments)]
+--- a/translator/src/passes/air_calls/images/sample.rs
++++ b/translator/src/passes/air_calls/images/sample.rs
+@@ -390,24 +390,12 @@
+         _ => spatial.unwrap_or(0),
+     };
+     let grad3 = sample_gradient_pair(ctx, name, arrayed, args, gradient_lanes)?;
+-    let min_lod = grad3.and_then(|(_, _, clamp)| clamp);
++    // The gradient form carries its clamp after the derivatives, every other form after the level/bias slot.
++    let min_lod = match grad3 {
++        Some((_, _, clamp)) => clamp,
++        None => find_sample_min_lod(ctx, arrayed, args, &mut out),
++    };
+     let grad = grad3.map(|(dx, dy, _)| (dx, dy));
+-    if min_lod.is_some() {
+-        let has = ctx.module.capabilities.iter().any(|inst| {
+-            matches!(
+-                inst.operands.first(),
+-                Some(Operand::Capability(spirv::Capability::MinLod))
+-            )
+-        });
+-        if !has {
+-            ctx.module.capabilities.push(Instruction::new(
+-                Op::Capability,
+-                None,
+-                None,
+-                vec![Operand::Capability(spirv::Capability::MinLod)],
+-            ));
+-        }
+-    }
+     let level = if grad.is_some() {
+         None
+     } else {
+--- a/translator/src/passes/air_calls/images/sample_depth.rs
++++ b/translator/src/passes/air_calls/images/sample_depth.rs
+@@ -128,6 +128,7 @@
+             coord
+         };
+         let level = find_sample_level(ctx, arrayed, &sample_args, &mut out);
++        let min_lod = find_sample_min_lod(ctx, arrayed, &sample_args, &mut out);
+         let spatial = sample_spatial_dims(dim);
+         let (const_offset, dynamic_offset) = match spatial {
+             Some(spatial) => {
+@@ -155,7 +156,7 @@
+                 &mut out,
+             )?;
+         }
+-        push_image_sample(
++        push_image_sample_min_lod(
+             ctx,
+             &mut out,
+             v4,
+@@ -166,6 +167,7 @@
+             false,
+             const_offset,
+             None,
++            min_lod,
+         );
+         color
+     };
+@@ -279,7 +281,14 @@
+         args.get(5..).unwrap_or_default()
+     };
+     sample_args.extend_from_slice(trailing);
+-    let hw_dref = sampler_state.is_none();
++    // The driver binds a constexpr sampler with its whole state, compare function included, so its comparison runs in the
++    // texture unit like a runtime sampler's: every texel is compared first and the results are filtered. Comparing one
++    // filtered depth in the shader gave hard 0/1 edges where Metal gives soft ones. Two cases stay in the shader: a
++    // pixel-coordinate sampler, whose texels are fetched one by one, and Never, which leaves the sampler's comparison off.
++    let hw_dref = sampler_state.is_none_or(|state| {
++        !state.uses_pixel_coordinates()
++            && state.compare_function != crate::reflect::SamplerCompareFunction::Never
++    });
+     let color = if let Some(state) = sampler_state.filter(|state| state.uses_pixel_coordinates()) {
+         let lod = match find_sample_lod(ctx, arrayed, &sample_args, &mut out) {
+             Some(lod) => sample_lod_to_fetch_lod(ctx, lod, &mut out)?,
+@@ -347,6 +356,7 @@
+             vec![Operand::IdRef(img), Operand::IdRef(valid_sampler)],
+         ));
+         let level = find_sample_level(ctx, arrayed, &sample_args, &mut out);
++        let min_lod = find_sample_min_lod(ctx, arrayed, &sample_args, &mut out);
+         let spatial = sample_spatial_dims(dim);
+         let (const_offset, dynamic_offset) = match spatial {
+             Some(spatial) => {
+@@ -385,6 +395,7 @@
+                 reference,
+                 level,
+                 const_offset,
++                min_lod,
+             );
+         } else {
+             push_image_sample(
+@@ -512,6 +523,57 @@
+     }
+ }
+ 
++/// `min_lod_clamp(x)`: the float after the level/bias slot of a non-gradient sample (`.. i1 level?, float level-or-bias,
++/// float min_lod, i32`). None when it is the constant 0 every plain sample carries.
++pub(in crate::passes) fn find_sample_min_lod(
++    ctx: &mut Ctx,
++    arrayed: bool,
++    args: &[Word],
++    out: &mut Vec<Instruction>,
++) -> Option<Word> {
++    let start = if arrayed { 4 } else { 3 };
++    let rest = args.get(start..)?;
++    let at = rest
++        .iter()
++        .position(|&arg| scalar_float_width(ctx, arg).is_some())?;
++    sample_level_flag(ctx, args, start + at)?;
++    let min_lod = *rest.get(at + 1)?;
++    scalar_float_width(ctx, min_lod)?;
++    if float_operand_is_constant_zero(ctx, min_lod)
++        || value_def_instruction(ctx, min_lod).is_some_and(|def| def.class.opcode == Op::Undef)
++    {
++        return None;
++    }
++    sample_lod_as_f32(ctx, min_lod, out)
++}
++
++/// SPIR-V has no MinLod operand on an explicit-LOD sample, so the clamp goes into the level itself. This is the case of
++/// every stage without derivatives, where an implicit sample reads level 0.
++fn clamp_explicit_lod(
++    ctx: &mut Ctx,
++    out: &mut Vec<Instruction>,
++    lod: Option<Word>,
++    min_lod: Option<Word>,
++) -> (Option<Word>, Option<Word>) {
++    let (Some(level), Some(min)) = (lod, min_lod) else {
++        return (lod, min_lod);
++    };
++    let (float_ty, glsl) = (ctx.ty_float(), ctx.glsl());
++    let clamped = ctx.module.fresh_id();
++    out.push(Instruction::new(
++        Op::ExtInst,
++        Some(float_ty),
++        Some(clamped),
++        vec![
++            Operand::IdRef(glsl),
++            Operand::LiteralExtInstInteger(GLSLstd450::FMax as u32),
++            Operand::IdRef(level),
++            Operand::IdRef(min),
++        ],
++    ));
++    (Some(clamped), None)
++}
++
+ pub(in crate::passes) fn find_sample_lod(
+     ctx: &mut Ctx,
+     arrayed: bool,
+@@ -608,11 +670,13 @@
+     dref: Word,
+     level: Option<SampleLevel>,
+     const_offset: Option<Word>,
++    min_lod: Option<Word>,
+ ) {
+     let lod = match level {
+         Some(SampleLevel::Explicit(lod)) => Some(lod),
+         _ => (!matches!(ctx.stage, Stage::Fragment)).then(|| ctx.const_float(0.0)),
+     };
++    let (lod, min_lod) = clamp_explicit_lod(ctx, out, lod, min_lod);
+     let bias = match level {
+         Some(SampleLevel::Bias(bias)) if lod.is_none() => Some(bias),
+         _ => None,
+@@ -632,6 +696,10 @@
+     if const_offset.is_some() {
+         image_operands |= spirv::ImageOperands::CONST_OFFSET;
+     }
++    if min_lod.is_some() {
++        ctx.add_capability(spirv::Capability::MinLod);
++        image_operands |= spirv::ImageOperands::MIN_LOD;
++    }
+     if !image_operands.is_empty() {
+         operands.push(Operand::ImageOperands(image_operands));
+         if let Some(bias) = bias {
+@@ -643,6 +711,9 @@
+         if let Some(offset) = const_offset {
+             operands.push(Operand::IdRef(offset));
+         }
++        if let Some(min_lod) = min_lod {
++            operands.push(Operand::IdRef(min_lod));
++        }
+     }
+     out.push(Instruction::new(
+         if lod.is_some() {
+@@ -679,6 +750,7 @@
+             }
+         }
+     };
++    let (lod, min_lod) = clamp_explicit_lod(ctx, out, lod, min_lod);
+     let bias = match level {
+         Some(SampleLevel::Bias(bias)) if lod.is_none() && grad.is_none() => Some(bias),
+         _ => None,
+@@ -698,6 +770,7 @@
+         image_operands |= spirv::ImageOperands::CONST_OFFSET;
+     }
+     if min_lod.is_some() {
++        ctx.add_capability(spirv::Capability::MinLod);
+         image_operands |= spirv::ImageOperands::MIN_LOD;
+     }
+     if !image_operands.is_empty() {
+--- a/translator/src/passes/air_calls/images/write_read.rs
++++ b/translator/src/passes/air_calls/images/write_read.rs
+@@ -43,6 +43,7 @@
+     }
+     // a tile function's write to a multisampled attachment (native/tile_imageblock.rs): air.write_texture_2d_ms(image, coord, sample, texel)
+     let ms_write = name.contains("_2d_ms") && !arrayed && args.len() >= 4;
++    let mut texel_at = 2;
+     let (coord, layer, texel) = if ms_write {
+         (args[1], None, args[3])
+     } else if dim == Dim::DimCube && arrayed {
+@@ -56,16 +57,19 @@
+             &mut out,
+             "air.write_texture cube array layer",
+         )?;
++        texel_at = 4;
+         (args[1], Some(layer), args[4])
+     } else if dim == Dim::DimCube && !arrayed {
+         if args.len() < 4 {
+             return Err("air.write_texture cube write missing face/texel".into());
+         }
++        texel_at = 3;
+         (args[1], Some(args[2]), args[3])
+     } else if arrayed {
+         if args.len() < 4 {
+             return Err("air.write_texture array write missing layer/texel".into());
+         }
++        texel_at = 3;
+         (args[1], Some(args[2]), args[3])
+     } else {
+         (args[1], None, args[2])
+@@ -117,6 +121,20 @@
+         }
+     };
+ 
++    // `write(color, coord, [slice,] lod)`: the i32 after the texel. A storage image is one level of its texture.
++    let level = if ms_write || dim == Dim::DimBuffer {
++        None
++    } else {
++        args.get(texel_at + 1).copied()
++    };
++    match write_level(ctx, level) {
++        WriteLevel::Zero => {}
++        level => {
++            write_at_level(ctx, &mut out, img, coord32, texel, texel32, level)?;
++            return Ok(out);
++        }
++    }
++
+     let texel32 = preserve_defined_texel_lanes(ctx, &mut out, img, coord32, texel, texel32)?;
+ 
+     let mut operands = vec![
+@@ -130,6 +148,196 @@
+     }
+     out.push(Instruction::new(Op::ImageWrite, None, None, operands));
+     Ok(out)
++}
++
++#[derive(Clone, Copy)]
++enum WriteLevel {
++    Zero,
++    Constant(u32),
++    Dynamic(Word),
++}
++
++fn write_level(ctx: &Ctx, level: Option<Word>) -> WriteLevel {
++    let Some(level) = level else {
++        return WriteLevel::Zero;
++    };
++    if let Some(constant) = const_i32_scalar(ctx, level) {
++        return match u32::try_from(constant) {
++            Ok(0) => WriteLevel::Zero,
++            Ok(level) => WriteLevel::Constant(level),
++            Err(_) => WriteLevel::Constant(u32::MAX),
++        };
++    }
++    match value_def_instruction(ctx, level).map(|def| def.class.opcode) {
++        Some(Op::Undef | Op::ConstantNull) => WriteLevel::Zero,
++        _ => WriteLevel::Dynamic(level),
++    }
++}
++
++/// A storage descriptor names one level, so a write to level n goes to a second storage image that the driver binds to
++/// that level (`level_image_var`). The level operand used to be ignored: the write landed in level 0, over the full-size
++/// picture. A level known only at run time writes to every level's image, with the coordinate moved outside all but the
++/// chosen one, where a write is discarded. A level with no image of its own (a texture reached through the bindless heap,
++/// or more levels than free slots) loses the write; it never lands in another level.
++fn write_at_level(
++    ctx: &mut Ctx,
++    out: &mut Vec<Instruction>,
++    img: Word,
++    coord32: Word,
++    source_texel: Word,
++    texel32: Word,
++    level: WriteLevel,
++) -> Result<(), String> {
++    let store = |ctx: &mut Ctx, out: &mut Vec<Instruction>, img: Word, coord: Word| {
++        let texel = preserve_defined_texel_lanes(ctx, out, img, coord, source_texel, texel32)?;
++        out.push(Instruction::new(
++            Op::ImageWrite,
++            None,
++            None,
++            vec![
++                Operand::IdRef(img),
++                Operand::IdRef(coord),
++                Operand::IdRef(texel),
++            ],
++        ));
++        Ok::<(), String>(())
++    };
++    match level {
++        WriteLevel::Zero => store(ctx, out, img, coord32),
++        WriteLevel::Constant(level) => match level_image(ctx, out, img, level) {
++            Some(level_img) => store(ctx, out, level_img, coord32),
++            None => Ok(()),
++        },
++        WriteLevel::Dynamic(level) => {
++            let level32 = coerce_image_coord32(ctx, level, out, "air.write_texture lod")?;
++            for n in 0..crate::reflect::MAX_TEXTURE_LEVELS {
++                let level_img = if n == 0 {
++                    img
++                } else if let Some(level_img) = level_image(ctx, out, img, n) {
++                    level_img
++                } else {
++                    break;
++                };
++                let coord = coord_if_level(ctx, out, coord32, level32, n)?;
++                store(ctx, out, level_img, coord)?;
++            }
++            Ok(())
++        }
++    }
++}
++
++/// `coord` when `level == n`, otherwise a coordinate outside every image (all bits set).
++fn coord_if_level(
++    ctx: &mut Ctx,
++    out: &mut Vec<Instruction>,
++    coord: Word,
++    level: Word,
++    n: u32,
++) -> Result<Word, String> {
++    let coord_ty = pending_or_module_result_type(ctx, out, coord)
++        .ok_or("air.write_texture: coordinate has no type")?;
++    let lanes = vector_type_shape(ctx, coord_ty).map(|(_, lanes)| lanes);
++    let (bool_ty, uint_ty) = (ctx.ty_bool(), ctx.ty_uint());
++    let (n, zero, outside) = (ctx.const_uint(n), ctx.const_uint(0), ctx.const_uint(u32::MAX));
++    let mut emit = |ctx: &mut Ctx, op: Op, ty: Word, operands: Vec<Word>| {
++        let id = ctx.module.fresh_id();
++        let operands = operands.into_iter().map(Operand::IdRef).collect();
++        out.push(Instruction::new(op, Some(ty), Some(id), operands));
++        id
++    };
++    let chosen = emit(ctx, Op::IEqual, bool_ty, vec![level, n]);
++    let mut mask = emit(ctx, Op::Select, uint_ty, vec![chosen, zero, outside]);
++    if let Some(lanes) = lanes {
++        mask = emit(ctx, Op::CompositeConstruct, coord_ty, vec![mask; lanes as usize]);
++    }
++    Ok(emit(ctx, Op::BitwiseOr, coord_ty, vec![coord, mask]))
++}
++
++/// The storage image of level `level` of the texture `img` was loaded from, loaded for one use.
++fn level_image(ctx: &mut Ctx, out: &mut Vec<Instruction>, img: Word, level: u32) -> Option<Word> {
++    if level >= crate::reflect::MAX_TEXTURE_LEVELS {
++        return None;
++    }
++    let load = value_inst(ctx, img).filter(|inst| inst.class.opcode == Op::Load)?;
++    let image_ty = load.result_type?;
++    let Some(Operand::IdRef(base)) = load.operands.first() else {
++        return None;
++    };
++    let var = level_image_var(ctx, *base, image_ty, level)?;
++    let loaded = ctx.module.fresh_id();
++    out.push(Instruction::new(
++        Op::Load,
++        Some(image_ty),
++        Some(loaded),
++        vec![Operand::IdRef(var)],
++    ));
++    let (dim, arrayed, comp) = image_shape_or_recorded(ctx, img);
++    ctx.image_dims.insert(loaded, (dim, arrayed));
++    ctx.image_comp.insert(loaded, comp);
++    ctx.image_storage.insert(loaded);
++    Some(loaded)
++}
++
++/// Declares (once) the storage image of one level of the storage texture bound at `base`. It takes the highest slot of the
++/// storage band that nothing in the module uses, and its OpName, `nvmtl.level.<slot of the texture>.<level>`, tells the
++/// driver what to bind there; a driver that does not know the name leaves its dummy image bound, and the write is lost.
++fn level_image_var(ctx: &mut Ctx, base: Word, image_ty: Word, level: u32) -> Option<Word> {
++    if let Some(&var) = ctx.level_image_vars.get(&(base, level)) {
++        return Some(var);
++    }
++    let layout = ctx.descriptor_layout;
++    let decorated = |ctx: &Ctx, id: Word, wanted: spirv::Decoration| {
++        ctx.module.annotations.iter().find_map(|inst| match inst.operands.as_slice() {
++            [Operand::IdRef(target), Operand::Decoration(decoration), Operand::LiteralBit32(value)]
++                if *target == id && *decoration == wanted =>
++            {
++                Some(*value)
++            }
++            _ => None,
++        })
++    };
++    if decorated(ctx, base, spirv::Decoration::DescriptorSet)? != layout.set {
++        return None;
++    }
++    let band = layout.storage_textures;
++    let base_slot = decorated(ctx, base, spirv::Decoration::Binding)?
++        .checked_sub(band.start)
++        .filter(|slot| band.start + slot < band.end)?;
++    let taken: HashSet<u32> = ctx
++        .module
++        .annotations
++        .iter()
++        .filter_map(|inst| match inst.operands.as_slice() {
++            [Operand::IdRef(_), Operand::Decoration(spirv::Decoration::Binding), Operand::LiteralBit32(value)] => {
++                Some(*value)
++            }
++            _ => None,
++        })
++        .collect();
++    let binding = (band.start..band.end)
++        .rev()
++        .find(|binding| !taken.contains(binding))?;
++    let pointer = ctx.ty_ptr(spirv::StorageClass::UniformConstant, image_ty);
++    let var = ctx.module.fresh_id();
++    ctx.new_globals.push(Instruction::new(
++        Op::Variable,
++        Some(pointer),
++        Some(var),
++        vec![Operand::StorageClass(spirv::StorageClass::UniformConstant)],
++    ));
++    decorate_binding(&mut ctx.module, var, layout.set, binding);
++    ctx.interface_buffer_var(var);
++    ctx.module.debug_names.push(Instruction::new(
++        Op::Name,
++        None,
++        None,
++        vec![
++            Operand::IdRef(var),
++            Operand::LiteralString(format!("nvmtl.level.{base_slot}.{level}")),
++        ],
++    ));
++    ctx.level_image_vars.insert((base, level), var);
++    Some(var)
+ }
+ 
+ fn preserve_defined_texel_lanes(
+--- a/translator/src/passes/mod.rs
++++ b/translator/src/passes/mod.rs
+@@ -426,6 +426,8 @@
+     image_array_base: HashMap<Word, (u32, u32)>,
+     sampler_array_vars: HashMap<Word, Vec<Word>>,
+     bindless_heap_vars: HashMap<Word, Word>,
++    /// (storage texture variable, mip level) -> the storage image variable of that level
++    level_image_vars: HashMap<(Word, u32), Word>,
+     address_table: Option<(Word, Word, Option<Word>)>,
+     bound_buffer_vars: HashSet<Word>,
+     null_image_values: HashSet<Word>,
+@@ -525,6 +527,7 @@
+             image_array_base: HashMap::default(),
+             sampler_array_vars: HashMap::default(),
+             bindless_heap_vars: HashMap::default(),
++            level_image_vars: HashMap::default(),
+             address_table: None,
+             bound_buffer_vars: HashSet::default(),
+             null_image_values: HashSet::default(),
+--- a/translator/src/reflect/mod.rs
++++ b/translator/src/reflect/mod.rs
+@@ -279,6 +279,8 @@
+     start: FRAGMENT_IMAGEBLOCK_BINDING_BASE,
+     end: 480,
+ };
++/// Levels of the largest Metal texture (16384 texels: 0..=14).
++pub const MAX_TEXTURE_LEVELS: u32 = 15;
+ pub const STORAGE_TEXTURE_BINDING_BASE: u32 = FRAGMENT_IMAGEBLOCK_BINDING_RANGE.end;
+ pub const STORAGE_TEXTURE_BINDING_RANGE: DescriptorBindingRange = DescriptorBindingRange {
+     start: STORAGE_TEXTURE_BINDING_BASE,
+--- a/wrapper/src/handle_loads.rs
++++ b/wrapper/src/handle_loads.rs
+@@ -0,0 +1,122 @@
++//! A texture handle loaded from an argument buffer as an integer, loaded as the pointer it is instead.
++//!
++//! `texture2d<float, access::write> u = args.u; u.write(..)` copies the texture object, and Apple's compiler copies its
++//! 8 bytes as an i64:
++//!
++//! ```text
++//! %1 = load i64, ptr addrspace(2) %0, align 8
++//! %.cast = inttoptr i64 %1 to ptr addrspace(1)
++//! call void @air.write_texture_2d.v4f32(ptr addrspace(1) %.cast, ...)
++//! ```
++//!
++//! The emitter recognizes an argument-buffer texture by its pointer load only. For any other pointer the texture counted
++//! as absent: a write was dropped and a read gave zeros, with no error. An i64 load whose every use is such a cast, and
++//! whose casts all reach texture calls, is therefore written as the pointer load that means the same.
++
++use std::collections::{HashMap, HashSet};
++
++fn names(s: &str) -> Vec<&str> {
++    let b = s.as_bytes();
++    let (mut out, mut i) = (Vec::new(), 0);
++    while i < b.len() {
++        if b[i] != b'%' { i += 1; continue; }
++        let mut j = i + 1;
++        while j < b.len() && (b[j].is_ascii_alphanumeric() || matches!(b[j], b'_' | b'.' | b'$' | b'-')) { j += 1; }
++        if j > i + 1 { out.push(&s[i..j]); }
++        i = j;
++    }
++    out
++}
++
++fn is_texture_call(line: &str) -> bool {
++    line.find("@air.").is_some_and(|at| {
++        let name = &line[at + 5..];
++        let name = &name[..name.find('(').unwrap_or(name.len())];
++        name.contains("_texture") || name.contains("_depth")
++    })
++}
++
++/// `%x = load i64, ptr addrspace(N) %p, align A` -> (x, "ptr addrspace(N) %p, align A"), metadata dropped
++fn handle_load(line: &str) -> Option<(&str, &str)> {
++    let (name, rest) = line.trim_start().split_once(" = load i64, ")?;
++    let pointer = rest.split(", !").next()?.trim_end();
++    (name.starts_with('%') && pointer.starts_with("ptr addrspace(")).then_some((name, pointer))
++}
++
++/// `%c = inttoptr i64 %x to ptr addrspace(1)` -> (c, x)
++fn handle_cast(line: &str) -> Option<(&str, &str)> {
++    let (name, rest) = line.trim_start().split_once(" = inttoptr i64 ")?;
++    let (source, to) = rest.split_once(" to ")?;
++    (name.starts_with('%') && source.starts_with('%') && to.trim_end() == "ptr addrspace(1)").then_some((name, source))
++}
++
++pub fn rewrite(ll: &str) -> Option<String> {
++    if !ll.contains(" = inttoptr i64 %") || !ll.contains(" = load i64, ptr addrspace(") { return None; }
++    let lines: Vec<&str> = ll.lines().collect();
++    let mut replaced: HashMap<usize, Vec<String>> = HashMap::new();
++    let mut at = 0;
++    while at < lines.len() {
++        if !lines[at].starts_with("define ") { at += 1; continue; }
++        let end = (at..lines.len()).find(|&k| lines[k] == "}").unwrap_or(lines.len());
++        let body = at + 1..end;
++        at = end.max(at + 1);
++        let mut loads: HashMap<&str, (usize, &str)> = HashMap::new();
++        let mut casts: HashMap<&str, Vec<(usize, &str)>> = HashMap::new();   // load -> its casts
++        for k in body.clone() {
++            if let Some((name, pointer)) = handle_load(lines[k]) { loads.insert(name, (k, pointer)); }
++            if let Some((name, source)) = handle_cast(lines[k]) { casts.entry(source).or_default().push((k, name)); }
++        }
++        casts.retain(|source, _| loads.contains_key(source));
++        if casts.is_empty() { continue; }
++        let cast_names: HashSet<&str> = casts.values().flatten().map(|(_, name)| *name).collect();
++        let mut other_use: HashSet<&str> = HashSet::new();   // loads and casts used by anything but a cast / a texture call
++        for k in body {
++            let defines = lines[k].trim_start().split_once(" = ").map(|(name, _)| name).filter(|name| name.starts_with('%'));
++            let (cast, texture) = (handle_cast(lines[k]).is_some(), is_texture_call(lines[k]));
++            for name in names(lines[k]) {
++                if Some(name) == defines { continue; }
++                if (casts.contains_key(name) && !cast) || (cast_names.contains(name) && !texture) { other_use.insert(name); }
++            }
++        }
++        for (source, users) in &casts {
++            if other_use.contains(source) || users.iter().any(|(_, name)| other_use.contains(name)) { continue; }
++            let (load, pointer) = loads[source];
++            replaced.insert(load, users.iter().map(|(_, name)| format!("  {name} = load ptr addrspace(1), {pointer}")).collect());
++            for (cast, _) in users { replaced.insert(*cast, Vec::new()); }
++        }
++    }
++    if replaced.is_empty() { return None; }
++    let mut out = String::with_capacity(ll.len());
++    for (k, line) in lines.iter().enumerate() {
++        match replaced.get(&k) {
++            Some(new) => for l in new { out.push_str(l); out.push('\n'); },
++            None => { out.push_str(line); out.push('\n'); }
++        }
++    }
++    Some(out)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::rewrite;
++
++    const HEAD: &str = "define void @k(ptr addrspace(2) %a, <2 x i32> %i) {\nentry:\n  %0 = getelementptr i8, ptr addrspace(2) %a, i64 8\n  %1 = load i64, ptr addrspace(2) %0, align 8, !alias.scope !23\n  %.cast = inttoptr i64 %1 to ptr addrspace(1)\n";
++    const WRITE: &str = "  tail call void @air.write_texture_2d.v4f32(ptr addrspace(1) captures(none) %.cast, <2 x i32> %i, <4 x float> zeroinitializer, i32 0, i32 2)\n";
++
++    #[test]
++    fn a_handle_copied_as_an_integer_becomes_a_pointer_load() {
++        let out = rewrite(&format!("{HEAD}{WRITE}  ret void\n}}\n")).expect("rewritten");
++        assert!(out.contains("  %.cast = load ptr addrspace(1), ptr addrspace(2) %0, align 8\n"), "{out}");
++        assert!(!out.contains("inttoptr") && !out.contains("load i64"), "{out}");
++        assert!(out.contains(WRITE));
++    }
++
++    #[test]
++    fn an_integer_with_any_other_use_is_left_alone() {
++        for other in ["  %2 = add i64 %1, 1\n", "  %2 = load float, ptr addrspace(1) %.cast, align 4\n"] {
++            assert_eq!(rewrite(&format!("{HEAD}{WRITE}{other}  ret void\n}}\n")), None, "{other}");
++        }
++        assert_eq!(rewrite(&format!("{HEAD}  ret void\n}}\n")).is_some(), true); // unused cast: nothing reads it either way
++        assert_eq!(rewrite("define void @k() {\n  ret void\n}\n"), None);
++    }
++}
+--- a/wrapper/src/lib.rs
++++ b/wrapper/src/lib.rs
+@@ -247,6 +247,10 @@
+ }
+ 
+ fn translate_one_here(ll: &str, st: Stage) -> Result<Vec<u8>, String> {
++    // a texture handle copied out of an argument buffer as an integer (handle_loads.rs); its accesses vanished without a refusal,
++    // so this cannot wait for one
++    let pointers = handle_loads::rewrite(ll);
++    let ll = pointers.as_deref().unwrap_or(ll);
+     // one parse per distinct text for the whole translation, its retries included
+     metal2vulkan::with_parse_cache(|| translate_with_pointer_retry(ll, |ll| translate_one_as_written(ll, st)))
+ }
+@@ -918,6 +922,7 @@
+ mod union_view;
+ mod texture_phi;
+ mod ptr_select;
++mod handle_loads;
+ 
+ // Pipeline-local GL optimization. The caller identifies the Metal slot from AIR;
+ // failure leaves its already compiled physical-address pipeline available.

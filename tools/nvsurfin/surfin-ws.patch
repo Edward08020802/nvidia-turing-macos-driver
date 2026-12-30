@@ -1,0 +1,212 @@
+diff -ru a/NVMTLDevice.m b/NVMTLDevice.m
+--- a/NVMTLDevice.m	2026-12-17 18:52:01
++++ b/NVMTLDevice.m	2026-12-17 19:00:52
+@@ -1696,6 +1696,80 @@
+ }
+ 
+ static char nvmtl_surface_cache_key;
++// P15 (2026-12-17, tools/nvsurfin): NVMTL_SURF_KEEP_MS / NVMTL_SURF_KEEP_MB. The surface cache below holds its images
++// weakly, so an image lives only while a wrapper does. CoreAnimation in WindowServer wraps a surface in a new texture for
++// each frame and lets the wrapper go after it, so a surface with no family VRAM (BAR1 full: a video's decoded frames,
++// the flatten caches) got a new private image, a new import of its pages and a full copy every frame (on a 3440x1440
++// dock monitor with a video playing: about a third of the compositor's time). The private images of the last
++// NVMTL_SURF_KEEP_MS are now held: the next wrapper of the same surface is a view of the held image, which keeps its
++// pages imported and is copied into again only when the surface's seed moved. Held images are let go after that idle
++// time, or oldest first past NVMTL_SURF_KEEP_MB. Default: 1000 ms and 256 MB in WindowServer, 0 (off) elsewhere.
++static uint64_t nvmtl_surf_keep_ns(void)
++{
++    static int64_t v = -1;
++    if (v < 0) {
++        const char *e = getenv("NVMTL_SURF_KEEP_MS"), *me = getprogname();
++        long ms = (e && *e) ? atol(e) : (me && !strcmp(me, "WindowServer")) ? 1000 : 0;
++        if (ms < 0) ms = 0;
++        if (ms > 60000) ms = 60000;
++        v = (int64_t)ms * 1000000;
++        nvlog("surface images: private images %s (NVMTL_SURF_KEEP_MS=%s)", ms ? "held after their last wrapper" : "let go with their last wrapper", e ? e : "unset");
++        if (ms) { const char *c = getenv("NVMTL_SURF_KEEP_MB"); nvlog("surface images: held for %ld ms, at most %s MB", ms, (c && *c) ? c : "256"); }
++    }
++    return (uint64_t)v;
++}
++static size_t nvmtl_surf_keep_cap(void)
++{
++    static int64_t v = -1;
++    if (v < 0) { const char *e = getenv("NVMTL_SURF_KEEP_MB"); long mb = (e && *e) ? atol(e) : 256; if (mb < 0) mb = 0; v = (int64_t)mb << 20; }
++    return (size_t)v;
++}
++static NSMutableDictionary<NSArray *, NVMTLTexture *> *g_surf_keep;     // key -> held private image
++static NSMutableDictionary<NSArray *, NSNumber *> *g_surf_keep_last;   // key -> last use (CLOCK_UPTIME_RAW ns)
++static size_t g_surf_keep_bytes;
++static uint64_t g_surf_keep_scan, g_surf_keep_hits, g_surf_keep_made, g_surf_keep_gone;
++static size_t nvmtl_surf_keep_bytes(NVMTLTexture *t) { return t->_i.alloc ? t->_i.alloc : (size_t)t->_i.w * t->_i.h * (t->_i.bpp ? t->_i.bpp : 4); }
++// Note a use of `t`, the private image of `key` (nil: only let go of what is due). The textures let go of are released
++// after the lock: their dealloc destroys images and imports.
++static void nvmtl_surf_keep(NSArray *key, NVMTLTexture *t, BOOL hit)
++{
++    const uint64_t keep = nvmtl_surf_keep_ns();
++    if (!keep) return;
++    const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++    static NSObject *lock; static dispatch_once_t once; dispatch_once(&once, ^{ lock = [NSObject new]; });
++    NSMutableArray *gone = [NSMutableArray new];
++    @synchronized (lock) {
++        if (!g_surf_keep) { g_surf_keep = [NSMutableDictionary new]; g_surf_keep_last = [NSMutableDictionary new]; }
++        if (key && t) {
++            NVMTLTexture *held = g_surf_keep[key];
++            if (held && held != t) { g_surf_keep_bytes -= nvmtl_surf_keep_bytes(held); [gone addObject:held]; held = nil; }
++            if (!held) { g_surf_keep[key] = t; g_surf_keep_bytes += nvmtl_surf_keep_bytes(t); g_surf_keep_made++; }
++            else if (hit) g_surf_keep_hits++;
++            g_surf_keep_last[key] = @(now);
++        }
++        const size_t cap = nvmtl_surf_keep_cap();
++        if (now - g_surf_keep_scan >= 50000000ull || g_surf_keep_bytes > cap) {
++            g_surf_keep_scan = now;
++            for (NSArray *k in g_surf_keep_last.allKeys)
++                if (now - g_surf_keep_last[k].unsignedLongLongValue > keep) {
++                    NVMTLTexture *h = g_surf_keep[k]; g_surf_keep_bytes -= nvmtl_surf_keep_bytes(h); [gone addObject:h];
++                    [g_surf_keep removeObjectForKey:k]; [g_surf_keep_last removeObjectForKey:k];
++                }
++            while (g_surf_keep_bytes > cap && g_surf_keep.count) {
++                NSArray *oldest = nil; uint64_t at = UINT64_MAX;
++                for (NSArray *k in g_surf_keep_last) { const uint64_t l = g_surf_keep_last[k].unsignedLongLongValue; if (l < at) { at = l; oldest = k; } }
++                NVMTLTexture *h = g_surf_keep[oldest]; g_surf_keep_bytes -= nvmtl_surf_keep_bytes(h); [gone addObject:h];
++                [g_surf_keep removeObjectForKey:oldest]; [g_surf_keep_last removeObjectForKey:oldest];
++            }
++        }
++        g_surf_keep_gone += gone.count;
++        const uint64_t uses = g_surf_keep_hits + g_surf_keep_made;
++        if (key && t && (uses <= 4 || uses % 20000 == 0))
++            nvlog("surface images: %llu reused, %llu made, %llu let go; %lu held (%zu MB)", g_surf_keep_hits, g_surf_keep_made,
++                  g_surf_keep_gone, (unsigned long)g_surf_keep.count, g_surf_keep_bytes >> 20);
++    }
++    gone = nil;   // the textures go here, outside the lock
++}
+ - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surf plane:(NSUInteger)plane { NVMTL_LAZY_DEVICE();
+     @synchronized(self) {
+         NSMapTable *cache = objc_getAssociatedObject(self, &nvmtl_surface_cache_key);
+@@ -1734,6 +1808,7 @@
+         if (alias) {
+             alias->_viewParent = nil; alias->_usage = nvmtl_surface_usage(d.usage, t->_fbo, alias->_stex); alias->_ropt = t->_ropt; alias->_fbo = t->_fbo;
+             nvmtl_texture_desc_swizzle(alias, d);
++            nvmtl_surf_keep(key, backing, YES);
+             return alias;
+         }
+     }
+@@ -1746,7 +1821,8 @@
+     t->_stex = t->_i.storage == 1;
+     t->_usage = nvmtl_surface_usage(d.usage, t->_fbo, t->_stex);
+     nvmtl_texture_desc_swizzle(t, d);
+-    if (key && !t->_vramOn) [cache setObject:t forKey:key];
++    if (key && !t->_vramOn) { [cache setObject:t forKey:key]; nvmtl_surf_keep(key, t, NO); }
++    else nvmtl_surf_keep(nil, nil, NO);   // let go of held images that are due
+     nvlog("newTextureWithDescriptor:iosurface:%p plane:%lu -> %p (%zux%zu fmt %lu)",
+           (void *)surf, (unsigned long)plane, (__bridge void *)t, w, h, (unsigned long)d.pixelFormat);
+     return t; }
+diff -ru a/NVMTLObjects.m b/NVMTLObjects.m
+--- a/NVMTLObjects.m	2026-12-17 18:52:01
++++ b/NVMTLObjects.m	2026-12-17 19:06:02
+@@ -1550,6 +1550,8 @@
+     if (_tbView || _tbAlias) { nvmtl_vk_texel_view_destroy(_tbAlias, _tbView); _tbView = _tbAlias = NULL; }
+     if (_ownView) nvmtl_vk_image_view_destroy(_ownView);
+     if (_swzView) nvmtl_vk_image_view_destroy(_swzView);
++    // P15 (tools/nvsurfin): a surface-in copy left in flight (NVMTL_SURFIN_ASYNC) reads _hostPages, dropped below
++    if (!_parent && _surf && _hostPages.buf && nvmtl_surfin_async_on()) nvmtl_vk_image_upload_barrier(&_i);
+     if (!_parent && _parkable && _subHeap && _i.img) nvmtl_heap_park(_subHeap, &_i, _pkey, _heapOffset, _pkLen);
+     if (!_parent && _bparkable && _backBuf && _i.img) nvmtl_bpark_put(_backBuf, &_i, _pkey);
+     if (!_parent) { nvmtl_vk_image_dying_label(_label.UTF8String); nvmtl_vk_image_destroy(&_i); }
+diff -ru a/nvmtl_vk.c b/nvmtl_vk.c
+--- a/nvmtl_vk.c	2026-12-17 18:52:01
++++ b/nvmtl_vk.c	2026-12-17 19:06:02
+@@ -9292,6 +9292,30 @@
+     if (atomic_fetch_add(&said, 1) < 8) nvlog("%s: %ux%u image has %u samples - a buffer is not copied into a multisample image, refused", who, img->w, img->h, img->samples);
+     return 1;
+ }
++// P15 (2026-12-17, tools/nvsurfin): NVMTL_SURFIN_ASYNC. WindowServer composites surfaces that have no family VRAM (BAR1
++// full: video frames, CoreAnimation's flatten caches) from private images that nvmtlSurfaceIn fills from the surface's
++// pages, and it waited for every such copy on its main thread: with a video on a 3440x1440 dock monitor that wait alone
++// was a quarter of the compositor's time (~24 frames a second reached the panel). The copy is now submitted without
++// waiting when it reads the texture's own kept import of the pages (the import outlives the copy: the texture finishes
++// a pending upload before it drops the import, and so does a re-import here). The handle is the async texture upload's
++// (nvmtl_asyncup, one per image), so readback, re-upload, migration and destroy finish it first; a draw that samples the
++// image needs nothing, because every submit goes to one queue and the copy's SHADER_READ barrier orders it before them.
++// Default: on in WindowServer only; =1 on in any process, =0 off.
++typedef struct { nvmtl_inflight infl; nvk_buffer stage; nvk_cmdbuf cb; } nvmtl_asyncup;   // moved up from the async texture upload below
++static uint64_t nvmtl_asyncup_take(nvk_image *img);
++static void nvmtl_asyncup_store(nvk_image *img, uint64_t token);
++static void nvmtl_asyncup_finish(uint64_t token);
++static _Atomic uint64_t g_surfin_async, g_surfin_sync;
++int nvmtl_surfin_async_on(void)
++{
++    static int on = -1;
++    if (on < 0) {
++        const char *e = getenv("NVMTL_SURFIN_ASYNC"), *me = getprogname();
++        on = e ? e[0] == '1' : (me && !strcmp(me, "WindowServer"));
++        nvlog("vk: surface-in from imported pages %s (NVMTL_SURFIN_ASYNC=%s)", on ? "submitted without waiting" : "waited for", e ? e : "unset");
++    }
++    return on;
++}
+ int nvmtl_vk_image_write_host(nvk_queue *q, nvk_image *img, void *base, size_t row_bytes, size_t bytes, nvk_buffer *cache)
+ {
+     if (nvmtl_copy_into_multisample("image_write_host", img)) return -1;
+@@ -9300,25 +9324,37 @@
+     if (img->bw > 1 || img->bh > 1 || !row_bytes || row_bytes % bpp || row_bytes < (size_t)img->w * bpp) return -1;
+     if (g_host_align) bytes = (bytes + g_host_align - 1) & ~(g_host_align - 1);
+     if ((size_t)img->h * row_bytes > bytes) return -1;
++    // a pending copy into this image reads the kept import, which nvmtl_host_pages may drop and redo (pages moved)
++    if (nvmtl_surfin_async_on()) nvmtl_vk_image_upload_barrier(img);
+     nvk_buffer tmp, *hp = nvmtl_host_pages(cache, base, bytes, &tmp);
+     if (!hp) return -1;
+     nvk_buffer hb = *hp;
+-    nvk_cmdbuf c;
+-    if (nvmtl_vk_cmd_begin(q, &c)) { nvmtl_host_pages_done(cache, hp); return -1; }
++    // only the texture's own kept import outlives the call; a temporary import or a shared lease is released below
++    nvmtl_asyncup *au = (hp == cache && nvmtl_surfin_async_on()) ? (nvmtl_asyncup *)calloc(1, sizeof *au) : NULL;
++    nvk_cmdbuf local_cb, *c = au ? &au->cb : &local_cb;
++    if (nvmtl_vk_cmd_begin(q, c)) { free(au); nvmtl_host_pages_done(cache, hp); return -1; }
+     VkImageSubresourceRange range = { nvmtl_barrier_aspect(img), 0, 1, 0, 1 };
+     VkImageMemoryBarrier toDst = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, nvmtl_surfin_ordered_on() ? (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_SHADER_READ_BIT) : 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+         VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+         VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)img->img, range };
+-    pvkCmdPipelineBarrier(c.cb, nvmtl_surfin_ordered_on() ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &toDst);
++    pvkCmdPipelineBarrier(c->cb, nvmtl_surfin_ordered_on() ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &toDst);
+     VkBufferImageCopy bic = { 0, (uint32_t)(row_bytes / bpp), 0, { nvmtl_copy_aspect(img), 0, 0, 1 }, { 0, 0, 0 }, { img->w, img->h, 1 } };
+-    pvkCmdCopyBufferToImage(c.cb, (VkBuffer)hb.buf, (VkImage)img->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bic);
++    pvkCmdCopyBufferToImage(c->cb, (VkBuffer)hb.buf, (VkImage)img->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bic);
+     VkImageMemoryBarrier toRead = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
+         VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+         VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)img->img, range };
+-    pvkCmdPipelineBarrier(c.cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &toRead);
++    pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &toRead);
+     img->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+-    const int rc = nvmtl_vk_submit_wait_at(&c, "surface upload (imported pages)");
++    if (au) {
++        if (nvmtl_vk_submit_begin_at(c, &au->infl, "surface upload async (imported pages)")) { free(au); return -1; }
++        nvmtl_asyncup_store(img, (uint64_t)(uintptr_t)au);
++        const uint64_t n = atomic_fetch_add(&g_surfin_async, 1) + 1;
++        if (n <= 3 || n % 20000 == 0) nvlog("vk: surface-in #%llu submitted without waiting (%ux%u; %llu waited for)", (unsigned long long)n, img->w, img->h, (unsigned long long)g_surfin_sync);
++        return 0;
++    }
++    atomic_fetch_add(&g_surfin_sync, 1);
++    const int rc = nvmtl_vk_submit_wait_at(c, "surface upload (imported pages)");
+     nvmtl_host_pages_done(cache, hp);
+     return rc;
+ }
+@@ -9534,7 +9570,7 @@
+     }
+     return on;
+ }
+-typedef struct { nvmtl_inflight infl; nvk_buffer stage; nvk_cmdbuf cb; } nvmtl_asyncup;
++// nvmtl_asyncup { infl, stage, cb } is defined above nvmtl_vk_image_write_host (P15 tools/nvsurfin)
+ static pthread_mutex_t g_asyncup_mutex = PTHREAD_MUTEX_INITIALIZER;
+ // Atomically read and clear an image's pending async-upload handle (the consume/finish-first decision).
+ static uint64_t nvmtl_asyncup_take(nvk_image *img)
+diff -ru a/nvmtl_vk.h b/nvmtl_vk.h
+--- a/nvmtl_vk.h	2026-12-17 18:52:01
++++ b/nvmtl_vk.h	2026-12-17 19:06:02
+@@ -509,6 +509,7 @@
+ // Finish any in-flight asynchronous texture upload to this image (NVMTL_ASYNC_TEX_UPLOAD) before its memory
+ // is read back, migrated or freed. A no-op when none is pending, which is always the case with the flag off.
+ void nvmtl_vk_image_upload_barrier(nvk_image *img);
++int nvmtl_surfin_async_on(void);   // P15 tools/nvsurfin: NVMTL_SURFIN_ASYNC (surface-in copies left in flight)
+ void nvmtl_vk_queue_destroy(nvk_queue *q);
+ size_t nvmtl_vk_allocated_bytes(void);
+ uint64_t nvmtl_vk_buffer_address(nvk_buffer *b);

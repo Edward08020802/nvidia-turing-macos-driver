@@ -8,11 +8,13 @@
 # The file form is the bare "BOOST=apps": NVK's conf reader looks for "BOOST=" at the start of a line, so
 # "NVRM_610_BOOST=apps" (the environment-variable name) would be ignored there. An update of the driver replaces the conf and
 # drops this line (only NVMTL_/NVK_/NVRM_ lines in the user block survive): run --apply again after an update.
-# WindowServer reads the file once, when it starts: restart (or log out and in) after --apply / --undo.
+# WindowServer reads the file once, when it starts: RESTART after --apply / --undo (a log-out is not enough: WindowServer keeps
+# running across log-out on this macOS, checked 2026-12-13).
 # One file serves both boots: apply it from the test starter first (memory test-starter-rule).
 #
 #   tools/nvboost/boostapps.sh [--status]     conf line, T2000 pstate/busy/temp, fans (no sudo needed except the fan read)
-#   sudo tools/nvboost/boostapps.sh --apply   test starter only: backs up the conf, adds BOOST=apps
+#   sudo tools/nvboost/boostapps.sh --apply [apps|0]   test starter only: backs up the conf, sets BOOST=apps (default) or
+#                                             BOOST=0 (no process ever boosts; the GPU follows its own idle policy)
 #   sudo tools/nvboost/boostapps.sh --undo    any boot: removes the BOOST= line again
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
@@ -40,22 +42,23 @@ case "$mode" in
     [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
     where=$("$ROOT/tools/nvtest/nvtest-oc.sh" --where)
     case "$where" in TEST*) ;; *) [ "${NV_ANY_BOOT:-0}" = 1 ] || { echo "STOP: $where -- apply from the test starter first"; exit 2; } ;; esac
-    if [ "$(line)" = "BOOST=apps" ]; then echo "already set"; exit 0; fi
-    [ -n "$(line)" ] && { echo "STOP: the conf already has another BOOST= line: $(line)"; exit 2; }
+    val=${2:-apps}
+    case "$val" in apps|0) ;; *) echo "value must be apps or 0"; exit 2 ;; esac
+    if [ "$(line)" = "BOOST=$val" ]; then echo "already set"; exit 0; fi
     bk=/Library/NullMoth/backup-nvrm610conf-$(date +%Y%m%d-%H%M%S).conf
     cp -p "$CONF" "$bk"
     tmp=$(mktemp "$CONF.XXXXXX")
-    cat "$CONF" > "$tmp"
-    [ -z "$(tail -c1 "$CONF")" ] || echo >> "$tmp"
-    echo "BOOST=apps" >> "$tmp"
+    grep -vE '^BOOST=' "$CONF" > "$tmp" || true   # an earlier BOOST= line is replaced
+    [ -z "$(tail -c1 "$tmp")" ] || echo >> "$tmp"
+    echo "BOOST=$val" >> "$tmp"
     chown root:wheel "$tmp"; chmod 644 "$tmp"; mv "$tmp" "$CONF"
-    echo "set BOOST=apps (backup $bk); restart or log out and in so WindowServer reads it" ;;
+    echo "set BOOST=$val (backup $bk); restart the Mac so WindowServer reads it (log-out is not enough)" ;;
   --undo)
     [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
     [ -n "$(line)" ] || { echo "no BOOST= line, nothing to undo"; exit 0; }
     tmp=$(mktemp "$CONF.XXXXXX")
     grep -vE '^BOOST=' "$CONF" > "$tmp" || true
     chown root:wheel "$tmp"; chmod 644 "$tmp"; mv "$tmp" "$CONF"
-    echo "BOOST= line removed; restart or log out and in so WindowServer reads it" ;;
-  *) echo "usage: $0 [--status | --apply | --undo]"; exit 2 ;;
+    echo "BOOST= line removed; restart the Mac so WindowServer reads it (log-out is not enough)" ;;
+  *) echo "usage: $0 [--status | --apply [apps|0] | --undo]"; exit 2 ;;
 esac

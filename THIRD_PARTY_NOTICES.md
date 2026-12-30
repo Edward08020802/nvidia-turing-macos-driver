@@ -5,7 +5,10 @@ projects and keep those projects' licenses. Full license texts are in `LICENSES/
 
 ## NullMoth NVIDIA macOS driver: PolyForm Noncommercial 1.0.0
 
-Files: `tools/nvdpmst/*.patch`, `tools/nvrtd3/*.patch`, `tools/nvmtl32/*.patch`.
+Files: `tools/nvdpmst/*.patch`, `tools/nvrtd3/*.patch`, `tools/nvmtl32/*.patch`, `tools/nvdockpower/*.patch`,
+`tools/nvffsurf/*.patch`, `tools/nvpass/*.patch`, `tools/nvsurfin/*.patch`, `tools/nvxsurf/*.patch`,
+`tools/nvtex/plugin-texture.patch`, `tools/nvtess/plugin-stagein.patch`. `tools/nvdec264` changes a library of the
+installed driver on your own Mac; that library is not included.
 
 These are changes to NullMoth's NVRMFB/NVRM kernel extensions and Metal plugin
 (https://github.com/nullmoth/nvidia-macos-driver, releases 2.9 and 3.2). They are distributed under the PolyForm
@@ -16,7 +19,7 @@ Required Notice: Copyright (c) 2026 NullMoth Systems (https://nullmothsystems.co
 
 ## NullMoth translator (based on metal2vulkan): LGPL-3.0-or-later
 
-Files: `tools/xlate/patches/*.patch`.
+Files: `tools/xlate/patches/*.patch`, `tools/nvtex/translator-texture.patch`, `tools/nvtess/translator-stagein.patch`.
 
 Changes to NullMoth's AIR-to-SPIR-V translator, which is based on metal2vulkan, Copyright (C) Anees Iqbal
 (https://github.com/steelbrain/metal2vulkan). Licensed under the GNU Lesser General Public License v3.0 or later

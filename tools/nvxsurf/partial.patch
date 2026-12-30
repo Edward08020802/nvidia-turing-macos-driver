@@ -1,0 +1,68 @@
+--- a/nvmtl_schedule_policy.h
++++ b/nvmtl_schedule_policy.h
+@@ -19,7 +19,9 @@
+     if (setting && setting[0] >= '0' && setting[0] <= '3' && !setting[1]) return setting[0] - '0';
+     /* The simulator hands IOSurfaces between processes at schedule time. A private
+        copy may still contain the last frame until the writer publishes it. */
+-    if (process && (!strcmp(process, "SimMetalHost") || !strcmp(process, "SimRenderServer"))) return 1;
++    /* getprogname() includes the device and role, e.g. SimMetalHost (iPhone 17 Pro: system). */
++    if (process && (!strcmp(process, "SimMetalHost") || !strcmp(process, "SimRenderServer") ||
++                    !strncmp(process, "SimMetalHost (", sizeof("SimMetalHost (") - 1))) return 1;
+     return nvmtl_schedule_is_chromium_family(process) ? 1 : 3;
+ }
+ #endif
+--- a/NVMTLObjects.h
++++ b/NVMTLObjects.h
+@@ -337,7 +337,9 @@
+ - (void)nvmtlY422Upload:(uint32_t)y0 rows:(uint32_t)n;
+ @end   // GBGR422 / BGRG422: _y422 is the Metal format, _y422Raw the packed bytes
+ @interface NVMTLRenderCommandEncoder () { @public uint32_t _ampCount; const char *_ampWhy; } @end   // setVertexAmplificationCount:viewMappings: (0 = never set = 1 view)
+-@interface NVMTLComputeCommandEncoder () { @public NSString *_label; } @end
++@interface NVMTLComputeCommandEncoder () { @public NSString *_label;
++    NSMutableDictionary<NSNumber *, NVMTLTexture *> *_simSurfaces;
++} @end
+ @interface NVMTLBlitCommandEncoder () { @public NSString *_label; } @end
+ @interface NVMTLAccelerationStructureCommandEncoder () { @public NSString *_label; } @end
+ @interface NVMTLHeap () { @public MTLHazardTrackingMode _hazard; } @end
+--- a/NVMTLObjects.m
++++ b/NVMTLObjects.m
+@@ -6809,11 +6809,22 @@
+         if (!_sassTextures) _sassTextures = [NSMutableDictionary new];
+         if (nt) _sassTextures[@(i)] = nt; else [_sassTextures removeObjectForKey:@(i)];
+     }
++    if (_simSurfaces) [_simSurfaces removeObjectForKey:@(i)];
+     if (!nt) { nvlog("compute setTexture: nil at %lu", (unsigned long)i); return; }
+     if (nt->_parent && nt->_baseLevel) nt->_parent->_mipsWritten = YES;
+     nvmtl_zprobe_record(nt, _ps && _ps->_function ? _ps->_function->_fname.UTF8String : NULL, (unsigned)i, nt->_stex ? 1u : 0u);
+     nvmtl_retain_resource(_cb, nt);
+-    nvmtl_surface_in_for_cb(_cb, nt); if (nt->_stex) nvmtl_surf_dirty(_cb, nt);
++    nvmtl_surface_in_for_cb(_cb, nt);
++    if (nt->_stex) {
++        NVMTLTexture *root = nt->_parent ?: nt;
++        // SimRenderServer binds all three surfaces with storage capability, even
++        // the input. Publishing that private snapshot can overwrite the producer's
++        // next partial update. The pipeline can be set after the texture.
++        if (root->_surf && i < 128 && !strcmp(getprogname(), "SimRenderServer")) {
++            if (!_simSurfaces) _simSurfaces = [NSMutableDictionary new];
++            _simSurfaces[@(i)] = root;
++        } else nvmtl_surf_dirty(_cb, nt);
++    }
+     if (nt->_tbView) nvmtl_hz_bind_texel(&_cb->_c, [nt nvi], nvmtl_hz_untracked_tex(nt), NVMTL_SET_VERTEX, (uint32_t)i, nt->_tbView, nt->_tbStorage);
+     else {
+     if (nvmtl_vk_cmd_prepare_sampled_image(&_cb->_c, [nt nvi], nt->_stex)) { nvlog("compute setTexture: image layout preparation refused"); return; }
+@@ -6822,6 +6833,15 @@
+     }
+ }
+ - (void)nvmtlE78Barrier:(BOOL)indirect {
++    // All Vulkan dispatch paths pass here. Accumulate writes across dispatches,
++    // respecting rebinding and pipeline changes. Missing reflection marks all slots.
++    if (_simSurfaces.count) {
++        const nvmtl_hz_writes writes = nvmtl_hz_fn_writes(_ps ? _ps->_function : nil);
++        for (NSNumber *slot in _simSurfaces) {
++            NSUInteger i = slot.unsignedIntegerValue;
++            if (writes.tex[i >> 6] & (1ull << (i & 63))) nvmtl_surf_dirty(_cb, _simSurfaces[slot]);
++        }
++    }
+     int kind;
+     if (indirect) kind = 0;
+     else if (!_e78NDisp) {

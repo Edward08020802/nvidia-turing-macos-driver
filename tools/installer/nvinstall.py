@@ -94,6 +94,12 @@ COMPONENTS = {
         install=[S("tools/nvdpmst/install32.sh", env={"NEW": "build/nvdpmst32-dblbuf/NVRMFB.kext"})],
         uninstall=[S("tools/nvdpmst/install32.sh", "--undo")],
         status=S("tools/nvdpmst/install32.sh", "--status", env={"NEW": "build/nvdpmst32-dblbuf/NVRMFB.kext"})),
+    "driver": dict(
+        group="nullmoth", gated=True, refs=["nullmoth-v3.2", "vulkan-headers"], tools=["cargo"],
+        desc="all Metal plugin and translator fixes in one build, with libgpuprefer (replaces translator, metalfix and "
+             "gpuprefer's library); run tools/nvplugin/test.sh on the build to check it against the Intel GPU",
+        build=[S("tools/nvplugin/build.sh", "all")], install=[S("tools/nvplugin/install.sh", "--untested")],
+        uninstall=[S("tools/nvplugin/install.sh", "--undo")], status=S("tools/nvplugin/install.sh", "--status")),
     "rtd3": dict(
         group="nullmoth", manual="tools/nvrtd3/install32.sh",
         desc="runtime power-off of the T2000 (experimental): status only here; install it with tools/nvrtd3/build32.sh "
@@ -132,7 +138,7 @@ COMPONENTS = {
                 "comment": "NVIDIA TU117 FWSEC-FRTS stage 1 (boot-arg nvboot=1 to run it)"}],
         bootargs=["nvprobe=0"]),
 }
-ORDER = ["translator", "metalfix", "gpuprefer", "mst", "boost", "rtd3", "dblbuf", "windowreserve", "wakeprobe", "gsp"]
+ORDER = ["translator", "metalfix", "gpuprefer", "mst", "boost", "driver", "rtd3", "dblbuf", "windowreserve", "wakeprobe", "gsp"]
 
 DRY = False
 ONLY_ESP = None

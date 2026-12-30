@@ -1,0 +1,173 @@
+diff --git a/NVMTLObjects.m b/NVMTLObjects.m
+index c70f569..7323ad1 100644
+--- a/NVMTLObjects.m
++++ b/NVMTLObjects.m
+@@ -4292,6 +4292,8 @@ - (BOOL)nvmtlBuildPass:(MTLRenderPassDescriptor *)d {
+         any = YES;
+         if (da.texture && nvmtl_load_keeps(da.loadAction)) load |= NVMTL_LOAD_DEPTH;
+         if (sa.texture && nvmtl_load_keeps(sa.loadAction)) load |= NVMTL_LOAD_STENCIL;
++        if (!sa.texture) load |= NVMTL_LOAD_STENCIL;   // one half of a depth/stencil texture is attached: the other half keeps its contents
++        if (!da.texture) load |= NVMTL_LOAD_DEPTH;
+     }
+     _pass.clear_depth = (float)da.clearDepth; _pass.clear_stencil = sa.clearStencil;
+     const NSUInteger rtW = NVMTL_SINCE(10.15, NSUInteger, d.renderTargetWidth, 0), rtH = NVMTL_SINCE(10.15, NSUInteger, d.renderTargetHeight, 0);
+diff --git a/nvmtl_vk.c b/nvmtl_vk.c
+index 73f8e37..41bb348 100644
+--- a/nvmtl_vk.c
++++ b/nvmtl_vk.c
+@@ -536,7 +536,7 @@ static PFN_vkCmdSetDepthClipEnableEXT pvkCmdSetDepthClipEnableEXT;
+ static PFN_vkCmdBindVertexBuffers2 pvkCmdBindVertexBuffers2;
+ static PFN_vkCreateRenderPass2 pvkCreateRenderPass2;
+ static uint32_t g_dsr_depth_modes, g_dsr_stencil_modes, g_dsr_indep, g_dsr_indep_none;
+-static void *nvmtl_rp_shape_variant(nvk_pipeline *p, uint32_t load, uint32_t prm, uint32_t dmode, uint32_t smode);
++static void *nvmtl_rp_shape_variant(nvk_pipeline *p, const nvk_pipeline *shape, uint32_t gap, uint32_t load, uint32_t prm, uint32_t dmode, uint32_t smode);
+ #define DECL(f) static PFN_##f p##f;
+ static PFN_vkGetInstanceProcAddr pvkGetInstanceProcAddr; static PFN_vkCreateInstance pvkCreateInstance;
+ // Chrome's GPU process (and other sandboxed renderers) may not read sysctl hw.memsize, so the driver's
+@@ -7537,6 +7537,40 @@ static void nvmtl_clear_colour(VkClearColorValue *cv, uint32_t fmt, const float
+ }
+ 
+ static void nvmtl_private_depth_layout(nvk_cmdbuf *, nvk_image *, VkImageLayout);
++// Attachments that the pipeline and the pass do not share (NvidiaTuringDriver/tools/nvpass, 2026-12-25). Metal draws with such a pair:
++//  - the pipeline declares a colour or depth attachment that the pass lacks: that output goes nowhere and a missing depth or stencil test
++//    passes. The pass used to be refused, and with it every draw. It is begun without the attachment now (nvmtl_pass_gap below): an
++//    unused slot of the render pass, which NVK takes for a pipeline that declares the format (VK_EXT_dynamic_rendering_unused_attachments).
++//  - the pass has an attachment that the pipeline does not draw: its clear and its resolve still happen. A plain image was cleared; a mip
++//    level, an array slice, a multisample image or a depth texture was left as it was. nvmtl_pass_undrawn does those in a pass of their own.
++// NVMTL_PASS_GAP=0 (nvrm610.conf) goes back to the old behaviour, to compare.
++static int nvmtl_pass_gap_on(void)
++{
++    static int on = -1;
++    if (on < 0) { const char *e = getenv("NVMTL_PASS_GAP"); on = !(e && e[0] == '0'); if (!on) nvlog("begin_render: attachments the pipeline and the pass do not share: old behaviour (NVMTL_PASS_GAP=0)"); }
++    return on;
++}
++static int nvmtl_fmt_has_depth(uint32_t f) { return f != VK_FORMAT_S8_UINT; }
++static uint32_t nvmtl_pass_undrawn(nvk_cmdbuf *c, const nvk_pass *ps, const nvk_pipeline *p, uint32_t ncol, const uint32_t *cf)
++{
++    uint32_t todo = 0;
++    for (uint32_t i = 0; i < NVMTL_NCOL; i++) {
++        const nvk_image *img = ps->col[i];
++        if (!img || !ps->colview[i] || (i < ncol && cf[i])) continue;
++        const int clears = !(ps->load & NVMTL_LOAD_COLOUR(i)), resolves = img->samples > 1 && ps->res[i] && ps->resview[i];
++        if (resolves || (clears && (ps->colview[i] != img->view || img->samples > 1))) todo |= 1u << i;   // a plain image: the clear in begin_pass
++    }
++    const int ds = !p->has_depth && ps->ds && ps->dsview &&
++                   (!(ps->load & (nvmtl_fmt_has_depth(ps->ds->fmt) ? NVMTL_LOAD_DEPTH : NVMTL_LOAD_STENCIL)) || (ps->ds->samples > 1 && ps->dres && ps->dresview));
++    if (!todo && !ds) return 0;
++    if (c->in_rp) { static int said; if (said++ < 4) nvlog("begin_render: attachments 0x%x%s are not drawn by this pipeline and a pass is open: not cleared or resolved", todo, ds ? " + depth" : ""); return 0; }
++    nvk_pass sub = *ps;
++    for (uint32_t i = 0; i < NVMTL_NCOL; i++) if (!(todo & (1u << i))) { sub.col[i] = NULL; sub.colview[i] = NULL; sub.res[i] = NULL; sub.resview[i] = NULL; }
++    if (!ds) { sub.ds = NULL; sub.dsview = NULL; sub.dres = NULL; sub.dresview = NULL; sub.dresmode = sub.sresmode = 0; }
++    if (nvmtl_vk_cmd_empty_pass(c, &sub)) { nvlog("begin_render: clearing or resolving undrawn attachments 0x%x%s FAILED", todo, ds ? " + depth" : ""); return 0; }
++    static int said; if (said++ < 4) nvlog("begin_render: attachments 0x%x%s are not drawn by this pipeline: cleared or resolved in a pass of their own", todo, ds ? " + depth" : "");
++    return todo;
++}
+ int nvmtl_vk_cmd_begin_pass(nvk_cmdbuf *c, const nvk_pass *ps, nvk_pipeline *p)
+ {
+     if (!p->rp || !ps->w || !ps->h) { nvlog("begin_render: apps2 no render pass or a %ux%u pass — pass REFUSED", ps->w, ps->h); return -1; }
+@@ -7556,10 +7590,13 @@ int nvmtl_vk_cmd_begin_pass(nvk_cmdbuf *c, const nvk_pass *ps, nvk_pipeline *p)
+         static int said;
+         if (!same && said++ < 4) nvlog("sample positions: backend unavailable; custom %u-sample pattern drawn at the standard positions", pattern.count);
+     }
+-    uint32_t cf[NVMTL_NCOL], rmask, ncol = nvmtl_rt_shape(p, cf, &rmask);
++    uint32_t cf[NVMTL_NCOL], rmask, ncol = nvmtl_rt_shape(p, cf, &rmask), gap = 0;
++    const int gaps = nvmtl_pass_gap_on() && pvkCreateRenderPass2;
++    nvk_pipeline *const drawn = p, bare;   // p is the pass's shape from here on: the pipeline, or a copy of it without the attachments in gap
+     for (uint32_t i = 0; i < ncol; i++) {
+         if (!cf[i]) continue;
+         nvk_image *img = ps->col[i], *resolve = ps->res[i];
++        if ((!img || !ps->colview[i]) && gaps) { gap |= 1u << i; cf[i] = 0; continue; }
+         if (!img || !ps->colview[i]) { nvlog("begin_render: apps2 the pipeline draws colour attachment %u and the pass has no texture there — pass REFUSED", i); return -1; }
+         if (p->samples > 1) {
+             if (img->samples != p->samples) { nvlog("begin_render: pipeline has %u samples but the colour target has %u — pass REFUSED", p->samples, img->samples); return -1; }
+@@ -7570,7 +7607,15 @@ int nvmtl_vk_cmd_begin_pass(nvk_cmdbuf *c, const nvk_pass *ps, nvk_pipeline *p)
+         // census line only. The pass is refused instead, like the sample-count mismatches above.
+         if ((ps->colfmt[i] ? ps->colfmt[i] : img->fmt) != cf[i]) { static int said; if (said++ < 4) nvlog("begin_render: colour %u: the pipeline's format %u draws into a format-%u attachment - pass REFUSED", i, cf[i], ps->colfmt[i] ? ps->colfmt[i] : img->fmt); return -1; }
+     }
+-    if (p->has_depth && !ps->dsview) { nvlog("begin_render: pipeline has a depth attachment but the encoder has no depth texture — pass REFUSED"); return -1; }
++    if (p->has_depth && !ps->dsview && gaps) gap |= 1u << NVMTL_NCOL;
++    else if (p->has_depth && !ps->dsview) { nvlog("begin_render: pipeline has a depth attachment but the encoder has no depth texture — pass REFUSED"); return -1; }
++    if (gap) {
++        bare = *p; p = &bare;
++        bare.ncol = ncol; memcpy(bare.cfmts, cf, sizeof bare.cfmts); bare.cfmt = cf[0]; bare.rmask = rmask &= ~gap;
++        if (gap & (1u << NVMTL_NCOL)) bare.has_depth = 0, bare.has_stencil = 0, bare.dfmt = 0;
++        static int said; if (said++ < 8) nvlog("begin_render: the pass lacks attachments 0x%x that the pipeline declares (bit %d = depth): drawn without them", gap, NVMTL_NCOL);
++    }
++    const uint32_t undrawn = gaps ? nvmtl_pass_undrawn(c, ps, p, ncol, cf) : 0;
+     // Hazard model (NVMTL_HAZARD): decide this pass's barrier before its transitions, so a transition of an image no
+     // earlier encoder touched needs no wait (nvmtl_hz_clean_src).
+     hz_state *hzs = NULL; int hz_nodep = 0;
+@@ -7645,7 +7690,7 @@ int nvmtl_vk_cmd_begin_pass(nvk_cmdbuf *c, const nvk_pass *ps, nvk_pipeline *p)
+     }
+     for (uint32_t i = 0; i < NVMTL_NCOL; i++) {
+         nvk_image *img = ps->col[i];
+-        if (!img || (i < ncol && cf[i]) || (ps->load & NVMTL_LOAD_COLOUR(i))) continue;
++        if (!img || (i < ncol && cf[i]) || (ps->load & NVMTL_LOAD_COLOUR(i)) || (undrawn & (1u << i))) continue;
+         if (ps->colview[i] == img->view && img->samples <= 1) { if (nvmtl_vk_cmd_clear_image(c, img, ps->clear[i])) nvlog("begin_render: apps2 colour %u clear FAILED", i); }
+         else { static int said; if (said++ < 4) nvlog("begin_render: apps2 colour %u is not drawn by this pipeline and is a level/slice/multisample view — its Clear is NOT applied", i); }
+     }
+@@ -7657,10 +7702,10 @@ int nvmtl_vk_cmd_begin_pass(nvk_cmdbuf *c, const nvk_pass *ps, nvk_pipeline *p)
+     for (uint32_t i = 0; p->samples > 1 && i < ncol; i++) if (cf[i] && (rmask & (1u << i)) && ps->res[i] && ps->resview[i]) prm |= 1u << i;
+     const int dres = p->samples > 1 && p->has_depth && ps->dres && ps->dresview && (ps->dresmode || ps->sresmode);
+     void *rpShape = NULL;
+-    if (p->samples > 1 && (prm != (rmask & ((1u << ncol) - 1u)) || dres)) {
+-        rpShape = nvmtl_rp_shape_variant(p, ps->load, prm, dres ? ps->dresmode : 0, dres ? ps->sresmode : 0);
++    if (gap || (p->samples > 1 && (prm != (rmask & ((1u << ncol) - 1u)) || dres))) {
++        rpShape = nvmtl_rp_shape_variant(drawn, p, gap, ps->load, prm, dres ? ps->dresmode : 0, dres ? ps->sresmode : 0);
+         if (!rpShape) { nvlog("begin_render: par1 no resolve-shape render pass — pass REFUSED"); return -1; }
+-        static int said; if (said++ < 8) nvlog("begin_render: par1 %u-sample pass resolves colour 0x%x of 0x%x%s", p->samples, prm, rmask, dres ? " + depth/stencil" : "");
++        static int said; if (p->samples > 1 && said++ < 8) nvlog("begin_render: par1 %u-sample pass resolves colour 0x%x of 0x%x%s", p->samples, prm, rmask, dres ? " + depth/stencil" : "");
+     }
+     for (uint32_t i = 0; i < ncol; i++) {
+         if (!cf[i]) continue;
+@@ -7728,7 +7773,7 @@ int nvmtl_vk_cmd_begin_pass(nvk_cmdbuf *c, const nvk_pass *ps, nvk_pipeline *p)
+     else pvkCmdBeginRenderPass(c->cb, &rbi, VK_SUBPASS_CONTENTS_INLINE);
+     c->in_rp = 1;
+     for (uint32_t i = 0; i < NVMTL_NCOL; i++) c->fetchview[i] = (i < ncol && cf[i]) ? ps->colview[i] : NULL;
+-    if (p->pipe) nvmtl_vk_cmd_bind_pipeline(c, p);
++    if (p->pipe) nvmtl_vk_cmd_bind_pipeline(c, drawn);
+     VkViewport vp = { 0, (float)ps->h, (float)ps->w, -(float)ps->h, 0, 1 }; VkRect2D sc = { { 0, 0 }, { ps->w, ps->h } };
+     pvkCmdSetViewport(c->cb, 0, 1, &vp); pvkCmdSetScissor(c->cb, 0, 1, &sc);
+     return 0;
+@@ -7921,15 +7966,16 @@ static VkResult nvmtl_make_render_pass_shape(const nvk_pipeline *p, uint32_t loa
+     VkRenderPassCreateInfo2 rci = { VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2, NULL, 0, n, atts, 1, &sp, fetch ? 3u : 2u, deps2, p->view_mask ? 1u : 0u, p->view_mask ? &p->view_mask : NULL };
+     return pvkCreateRenderPass2(g_dev, &rci, NULL, out);
+ }
+-typedef struct { uint64_t identity; uint32_t load, prm, dmode, smode, vmask; void *rp; } nvmtl_shape_rp;
++typedef struct { uint64_t identity; uint32_t load, prm, dmode, smode, vmask, gap; void *rp; } nvmtl_shape_rp;
+ static uint64_t g_shape_identity;
+ static nvmtl_shape_rp *g_srp; static uint32_t g_nsrp, g_csrp;
+ #define NVMTL_SRP_MAX 65536
+-static void *nvmtl_rp_shape_variant(nvk_pipeline *p, uint32_t load, uint32_t prm, uint32_t dmode, uint32_t smode)
++// p owns the variant (its identity, its lifetime); shape is what the pass really has: p, or p without the attachments in gap
++static void *nvmtl_rp_shape_variant(nvk_pipeline *p, const nvk_pipeline *shape, uint32_t gap, uint32_t load, uint32_t prm, uint32_t dmode, uint32_t smode)
+ {
+-    uint32_t cf[NVMTL_NCOL], rmask, ncol = nvmtl_rt_shape(p, cf, &rmask), keep = 0;
++    uint32_t cf[NVMTL_NCOL], rmask, ncol = nvmtl_rt_shape(shape, cf, &rmask), keep = 0;
+     for (uint32_t i = 0; i < ncol; i++) if (cf[i]) keep |= NVMTL_LOAD_COLOUR(i);
+-    if (p->has_depth) keep |= NVMTL_LOAD_DEPTH | (p->has_stencil ? NVMTL_LOAD_STENCIL : 0u);
++    if (shape->has_depth) keep |= NVMTL_LOAD_DEPTH | (shape->has_stencil ? NVMTL_LOAD_STENCIL : 0u);
+     load &= keep;
+     void *rp = NULL;
+     pthread_mutex_lock(&g_rpv_lock);
+@@ -7938,7 +7984,7 @@ static void *nvmtl_rp_shape_variant(nvk_pipeline *p, uint32_t load, uint32_t prm
+         p->shape_identity = ++g_shape_identity;
+     }
+     for (uint32_t i = 0; i < g_nsrp; i++)
+-        if (g_srp[i].identity == p->shape_identity && g_srp[i].vmask == p->view_mask && g_srp[i].load == load && g_srp[i].prm == prm && g_srp[i].dmode == dmode && g_srp[i].smode == smode) { rp = g_srp[i].rp; break; }
++        if (g_srp[i].identity == p->shape_identity && g_srp[i].vmask == p->view_mask && g_srp[i].gap == gap && g_srp[i].load == load && g_srp[i].prm == prm && g_srp[i].dmode == dmode && g_srp[i].smode == smode) { rp = g_srp[i].rp; break; }
+     if (!rp && g_nsrp == g_csrp && g_csrp < NVMTL_SRP_MAX) {
+         uint32_t cap = g_csrp ? g_csrp * 2u : 16u;
+         nvmtl_shape_rp *gx = (nvmtl_shape_rp *)realloc(g_srp, cap * sizeof *gx);
+@@ -7946,9 +7992,9 @@ static void *nvmtl_rp_shape_variant(nvk_pipeline *p, uint32_t load, uint32_t prm
+     }
+     if (!rp && g_nsrp < g_csrp) {
+         VkRenderPass made = VK_NULL_HANDLE;
+-        VkResult r = nvmtl_make_render_pass_shape(p, load, prm, dmode, smode, &made);
++        VkResult r = nvmtl_make_render_pass_shape(shape, load, prm, dmode, smode, &made);
+         if (r == VK_SUCCESS) {
+-            g_srp[g_nsrp++] = (nvmtl_shape_rp){ p->shape_identity, load, prm, dmode, smode, p->view_mask, (void *)made }; rp = (void *)made;
++            g_srp[g_nsrp++] = (nvmtl_shape_rp){ p->shape_identity, load, prm, dmode, smode, p->view_mask, gap, (void *)made }; rp = (void *)made;
+             nvlog("vk: par1 resolve-shape render pass made (%u colour slot(s), %u samples, resolves colour 0x%x of 0x%x, depth filter %d, stencil filter %d, load 0x%x)",
+                   ncol, p->samples, prm, rmask, (int)dmode - 1, (int)smode - 1, load);
+         } else nvlog("vk: par1 resolve-shape vkCreateRenderPass2 -> %d (%s)", r, pvkCreateRenderPass2 ? "the device refused it" : "vkCreateRenderPass2 not loaded");

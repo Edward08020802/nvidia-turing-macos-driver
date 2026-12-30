@@ -12,6 +12,7 @@ only), `git -C <dir> fetch --depth 1 [--filter=blob:none] origin <commit>`, `git
 | ext/mesa | https://gitlab.freedesktop.org/mesa/mesa.git | f7a9510280096eb223cfa954bb87d34ee41e9953 (blob:none) | src/nouveau/compiler |
 | ref/nullmoth-nvidia-macos-driver | https://github.com/nullmoth/nvidia-macos-driver.git | 7412cdde81447f78da0ebb64216dc258d8beaedb (tag v2.9) |  |
 | ref/nullmoth-v3.2 | https://github.com/nullmoth/nvidia-macos-driver.git | f9e3dd03c05ad4c8d42bf33bed1134653d3529b2 (tag v3.2, depth 1) |  |
+| ref/Vulkan-Headers | https://github.com/KhronosGroup/Vulkan-Headers.git | ee2ec5fd83dafce291024683b50dc89219333076 (tag v1.4.362) |  |
 
 What each is for:
 - open-gpu-kernel-modules: RM's real Turing boot/GSP/channel code and the published register + class headers

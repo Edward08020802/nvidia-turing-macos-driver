@@ -1,5 +1,5 @@
 #!/bin/bash
-# build.sh: builds build/nvperf/nvperf (x86_64) against nullmoth's RM transport (nvRmApi.c, nvrm_xnu.c), taken from
+# build.sh: builds build/nvperf/nvperf and build/nvperf/gpuclock (x86_64) against nullmoth's RM transport (nvRmApi.c, nvrm_xnu.c), taken from
 # the NVK patch chain in ref/nullmoth-nvidia-macos-driver/nvk (v2.9), and the 620.70.06 open-gpu-kernel-modules headers
 # (the RM inside the installed NVRM.kext is 620.70.06). The 620 nv.h has one kernel-only inline outside its NVRM guard;
 # an overlay copy wraps it so user space compiles.
@@ -25,7 +25,9 @@ a = s.index("static inline NvBool nv_verify_nvfp_control_or_put")
 b = s.index("\n}\n", a) + 3
 open(p, "w").write(s[:a] + "#ifdef NVRM\n" + s[a:b] + "#endif\n" + s[b:])
 EOF
-xcrun clang -arch x86_64 -mmacosx-version-min=15.0 -O1 -w -o "$OUT/nvperf" "$(dirname "$0")/nvperf.c" "$N/nvRmApi.c" "$N/nvrm_xnu.c" \
+for tool in nvperf gpuclock; do
+xcrun clang -arch x86_64 -mmacosx-version-min=14.0 -O1 -w -o "$OUT/$tool" "$(dirname "$0")/$tool.c" "$N/nvRmApi.c" "$N/nvrm_xnu.c" \
   -I"$OUT/ovl" -I"$N" -I"$O/src/nvidia/arch/nvalloc/common/inc" -I"$O/src/nvidia/arch/nvalloc/unix/include" \
   -I"$O/src/common/sdk/nvidia/inc" -I"$O/src/nvidia/inc/kernel" -framework IOKit -framework CoreFoundation
-echo "built $OUT/nvperf"
+echo "built $OUT/$tool"
+done

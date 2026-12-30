@@ -1,0 +1,5 @@
+# patches of nullmoth 3.2's AIR-to-SPIR-V translator (translator/ at tag v3.2), in this order; paths from tools/
+xlate/patches/translator-3.2-port.patch    # OpenGL: multisample fetches, texture units, tessellation
+xlate/patches/translator-3.2-sim.patch     # iOS Simulator shaders
+nvtex/translator-texture.patch             # shadow compare, cube gather, LOD clamps, formats
+nvtess/translator-stagein.patch            # all vertex attribute formats, indexed step functions, large-stack thread

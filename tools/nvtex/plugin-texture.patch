@@ -1,0 +1,327 @@
+--- a/NVMTLDevice.m
++++ b/NVMTLDevice.m
+@@ -1197,6 +1197,7 @@
+     case MTLPixelFormatRG8Snorm:         *vk = 17 ;             *bpp = 2;  return 0;
+     case MTLPixelFormatRG8Uint:          *vk = 20 ;              *bpp = 2;  return 0;
+     case MTLPixelFormatRG8Sint:          *vk = 21 ;              *bpp = 2;  return 0;
++    case MTLPixelFormatBGR5A1Unorm:      *vk = 8  ;               *bpp = 2;  return 0;   // A1R5G5B5_UNORM_PACK16: blue in the low bits, as Metal
+     case MTLPixelFormatR32Uint:          *vk = 98 ;               *bpp = 4;  return 0;
+     case MTLPixelFormatR32Sint:          *vk = 99 ;               *bpp = 4;  return 0;
+     case MTLPixelFormatR32Float:         *vk = 100 ;            *bpp = 4;  return 0;
+@@ -1469,7 +1470,9 @@
+     t->_rbSwap = rbSwap;
+     t->_usage = d.usage;
+     if (wantStex && !t->_stex) { static unsigned long lost; lost++;
+-        if (!(lost & (lost - 1))) nvlog("newTextureWithDescriptor: pixel format %lu asked for ShaderWrite and NVK cannot make it a storage image — shader writes to it will be LOST (%lu texture(s) so far in this process)", (unsigned long)d.pixelFormat, lost); }
++        // nvmtl_storage_view_for: a kernel writes a plain 2D texture through a copy; nothing else has that way
++        if (!(lost & (lost - 1))) nvlog("newTextureWithDescriptor: pixel format %lu asked for ShaderWrite and NVK cannot make it a storage image — %s (%lu texture(s) so far in this process)", (unsigned long)d.pixelFormat,
++              t->_i.mtl_type == 2 && t->_i.mips <= 1 ? "kernels write it through a copy, fragment shader writes to it will be LOST" : "shader writes to it will be LOST", lost); }
+     nvmtl_texture_desc_swizzle(t, d);
+     nvlog("newTextureWithDescriptor: %lux%lu%s -> %p", (unsigned long)d.width, (unsigned long)d.height, t->_stex ? " +storage" : "", (__bridge void *)t); return t; }
+ 
+--- a/NVMTLEmbedded.m
++++ b/NVMTLEmbedded.m
+@@ -382,9 +382,89 @@
+             void *sv = nvmtl_storage_view_for(cb, t, plan->storage);
+             if (sv && !t->_stex) embSurf = YES;   // a twin is copied in and out per encoder: never skip this binding
+             nvmtl_vk_bind_storage_view(&cb->_c, set, slot, sv);
++            nvmtl_level_note(cb, set, slot, t);
+         }
+     }
+     nvmtl_vk_emb_note(&cb->_c, set, (embKeyed && !embSurf) ? (__bridge void *)fn : NULL, embKey, embN);
++}
++// ---- writes to a chosen mip level: t.write(color, coord, lod)
++// The translator names each level's storage image "nvmtl.level.<slot of the texture>.<level>" (OpName) and gives it a free storage
++// slot. The plan is that list, read once from the function's module: three bytes per level.
++typedef struct { uint8_t slot, base, level; } nvmtl_level_slot;
++static NSData *nvmtl_level_plan(NVMTLFunction *fn)
++{
++    if (!fn || !fn->_spirv) return nil;
++    @synchronized (fn) {
++        if (fn->_levelPlan) return fn->_levelPlan;
++        NSMutableData *plan = [NSMutableData data];
++        const uint32_t *w = fn->_spirv.bytes; const size_t n = fn->_spirv.length / 4;
++        if (n >= 5 && w[0] == 0x07230203u) {
++            NSMutableDictionary<NSNumber *, NSNumber *> *named = nil;   // variable id -> base << 8 | level
++            for (size_t i = 5; i < n; ) {
++                const uint32_t wc = w[i] >> 16, op = w[i] & 0xffffu;
++                if (!wc || i + wc > n || op == 54 /* OpFunction: names and decorations are over */) break;
++                if (op == 5 && wc >= 3) {
++                    char name[40]; const size_t len = MIN(sizeof name - 1, (size_t)(wc - 2) * 4); unsigned base = 0, level = 0;
++                    memcpy(name, &w[i + 2], len); name[len] = 0;
++                    if (sscanf(name, "nvmtl.level.%u.%u", &base, &level) == 2 && base < 128 && level && level < 32) {
++                        if (!named) named = [NSMutableDictionary new];
++                        named[@(w[i + 1])] = @(base << 8 | level);
++                    }
++                }
++                if (named && op == 71 && wc == 4 && w[i + 2] == 33 /* Binding */ && w[i + 3] >= 480 && w[i + 3] < 608) {
++                    NSNumber *v = named[@(w[i + 1])];
++                    if (v) { const nvmtl_level_slot s = { (uint8_t)(w[i + 3] - 480), (uint8_t)(v.unsignedIntValue >> 8), (uint8_t)(v.unsignedIntValue & 0xff) };
++                             [plan appendBytes:&s length:sizeof s]; }
++                }
++                i += wc;
++            }
++        }
++        if (plan.length) nvlog("mip-level writes: %s writes %lu level(s) through storage slots of their own", fn->_fname.UTF8String ?: "?", (unsigned long)(plan.length / sizeof(nvmtl_level_slot)));
++        fn->_levelPlan = plan;
++        return plan;
++    }
++}
++// Remembers the texture behind a storage slot when a shader could write its other levels.
++void nvmtl_level_note(NVMTLCommandBuffer *cb, uint32_t set, NSUInteger index, NVMTLTexture *t)
++{
++    if (index >= 128 || set > 1) return;
++    const BOOL want = t && t->_stex && (t->_parent ? t->_mips : t->_i.mips) > 1;
++    if (!cb->_levelTex) {
++        if (!want) return;
++        cb->_levelTex = calloc(2 * 128, sizeof *cb->_levelTex);
++        if (!cb->_levelTex) return;
++    }
++    cb->_levelTex[set * 128 + index] = want ? (__bridge void *)t : NULL;
++}
++void nvmtl_bind_levels(NVMTLCommandBuffer *cb, uint32_t set, NVMTLFunction *fn)
++{
++    NSData *plan = fn ? (fn->_levelPlan ?: nvmtl_level_plan(fn)) : nil;
++    const nvmtl_level_slot *s = plan.bytes; const NSUInteger n = plan.length / sizeof *s;
++    uint64_t keep[2] = { 0, 0 };
++    for (NSUInteger k = 0; k < n; k++) keep[s[k].slot >> 6] |= 1ull << (s[k].slot & 63);
++    nvmtl_vk_level_views_keep(&cb->_c, set, keep);
++    for (NSUInteger k = 0; k < n; k++) {
++        NVMTLTexture *t = cb->_levelTex ? (__bridge NVMTLTexture *)cb->_levelTex[set * 128 + s[k].base] : nil, *v = nil;
++        if (t && s[k].level < t.mipmapLevelCount) {
++            NSNumber *key = @(((uint64_t)(uintptr_t)(__bridge void *)t << 5) | s[k].level);
++            v = cb->_levelViews[key];
++            if (!v) {
++                const MTLTextureType type = t.textureType;
++                const NSUInteger slices = type == MTLTextureTypeCube ? 6 : type == MTLTextureTypeCubeArray ? t.arrayLength * 6 : t.arrayLength;
++                v = (NVMTLTexture *)[t newTextureViewWithPixelFormat:t->_fmt textureType:type levels:NSMakeRange(s[k].level, 1) slices:NSMakeRange(0, slices)];
++                if (v && !v->_stex) v = nil;
++                if (!v) { static _Atomic int said; if (said++ < 4) nvlog("mip-level writes: no storage view of level %u of a type %lu format %lu texture - writes to it are LOST", s[k].level, (unsigned long)type, (unsigned long)t->_fmt); }
++                else {
++                    if (!cb->_levelViews) cb->_levelViews = [NSMutableDictionary new];
++                    cb->_levelViews[key] = v;
++                    nvmtl_retain_resource(cb, v);
++                    (t->_parent ?: t)->_mipsWritten = YES;
++                }
++            }
++        }
++        // no such level: the slot holds the dummy image, which takes the write
++        nvmtl_hz_bind_level(&cb->_c, v ? [v nvi] : NULL, v ? nvmtl_hz_untracked_tex(t) : 0, set, s[k].slot, v ? [v nvview] : NULL);
++    }
+ }
+ // the compute encoder keeps its bindings as index -> (buffer, offset, ...) arrays; the tables are built only for a
+ // kernel that has embedded arguments
+--- a/NVMTLObjects.h
++++ b/NVMTLObjects.h
+@@ -258,6 +258,9 @@
+ NSArray<NSDictionary *> *nvmtl_embedded_bindings(NVMTLFunction *function);
+ void nvmtl_bind_embedded(NVMTLCommandBuffer *cb, uint32_t set, NVMTLFunction *fn, NVMTLBuffer *__strong const *bufAt, const NSUInteger *offAt);
+ void nvmtl_bind_embedded_enc(NVMTLCommandBuffer *cb, uint32_t set, NVMTLFunction *fn, NVMTLComputeCommandEncoder *e);
++// writes to a chosen mip level (NVMTLEmbedded.m)
++void nvmtl_level_note(NVMTLCommandBuffer *cb, uint32_t set, NSUInteger index, NVMTLTexture *t);
++void nvmtl_bind_levels(NVMTLCommandBuffer *cb, uint32_t set, NVMTLFunction *fn);
+ // the NSArray form of one binding ({buffer, offset} or {buffer, offset, length, base}), for the few readers that want it
+ static inline NSArray *nvmtl_bufat(NVMTLComputeCommandEncoder *e, NSUInteger i) {
+     if (!e || i >= NVMTL_NBUFAT || !e->_baN[i] || !e->_baObj[i]) return nil;
+@@ -302,6 +305,10 @@
+ @interface NVMTLCommandQueue () { @public NSString *_label; } @end
+ @interface NVMTLCommandBuffer () { @public NSString *_label; uint64_t _rep; } @end
+ @interface NVMTLCommandBuffer () { @public NSMutableSet *_stTwins; } @end
++// _levelTex: the mipmapped storage texture bound at each [set][storage slot] (not retained: the command buffer already holds every
++// texture it binds); _levelViews: the one-level views made for it
++@interface NVMTLCommandBuffer () { @public void **_levelTex; NSMutableDictionary<NSNumber *, NVMTLTexture *> *_levelViews; } @end
++@interface NVMTLFunction () { @public NSData *_levelPlan; } @end
+ @interface NVMTLTexture () { @public nvk_image _stTwin; BOOL _stTwinTried; BOOL _mipsWritten; } @end
+ @interface NVMTLDepthStencilState () { @public NSString *_label; } @end
+ @interface NVMTLSamplerState () { @public NSString *_label; } @end
+--- a/NVMTLObjects.m
++++ b/NVMTLObjects.m
+@@ -1228,6 +1228,9 @@
+ }
+ static void nvmtl_heap_register(NVMTLHeap *heap, id resource);
+ static void nvmtl_use_heap(NVMTLCommandBuffer *cb, id<MTLHeap> heap);
++#define NVMTL_VK_A8 1000470001u   /* VK_FORMAT_A8_UNORM */
++// A twin in another format is filled and written back by blits that convert; the alpha twin holds the same byte and is copied.
++static BOOL nvmtl_twin_converts(NVMTLTexture *t, const nvk_image *im) { return t->_stTwin.fmt != im->fmt && t->_stTwin.fmt != NVMTL_VK_A8; }
+ // `writes`: the shader declares a storage binding there. A texture made with MTLTextureUsageUnknown (0) may be used
+ // any way Metal allows - ImageIO makes its HDR output IOSurface textures that way and writes them.
+ static void *nvmtl_storage_view_for(NVMTLCommandBuffer *cb, NVMTLTexture *t, BOOL writes) {
+@@ -1250,8 +1253,13 @@
+             // blits that decode and encode sRGB, so a kernel writes linear values and the texture ends up sRGB-encoded,
+             // as a write to an sRGB texture does on Apple GPUs (Blender's edit-mode overlay wrote RGBA8Unorm_sRGB).
+             const int srgb = nvmtl_vk_srgb_format(im->fmt);
++            // An A8Unorm texture is an R8 image read through a swizzle, which a storage view cannot have: a kernel's write stored
++            // the colour's red. Its twin is Vulkan's own alpha format, the same single byte, so the two are copied bit for bit.
++            const int a8 = t->_fmt == MTLPixelFormatA8Unorm;
++            // A1R5G5B5 (BGR5A1Unorm) is no storage format on NVIDIA either: the half float twin and its converting blits serve it
++            const int viaHalf = srgb || im->fmt == 8u;
+             int made = ms ? (srgb ? -1 : nvmtl_vk_image_create_ms_storage(im->w, im->h, im->fmt, im->bpp, im->samples, &t->_stTwin))
+-                          : nvmtl_vk_image_create_typed(im->w, im->h, srgb ? 97u : im->fmt, srgb ? 8u : im->bpp, 0, 1, 1, 2, 1, &t->_stTwin);
++                          : nvmtl_vk_image_create_typed(im->w, im->h, a8 ? NVMTL_VK_A8 : viaHalf ? 97u : im->fmt, viaHalf ? 8u : im->bpp, 0, 1, 1, 2, 1, &t->_stTwin);
+             if (ms && !made) t->_stTwin.storage = 1;
+             if (made || !t->_stTwin.storage) {
+                 if (t->_stTwin.img) nvmtl_vk_image_destroy(&t->_stTwin);
+@@ -1264,7 +1272,7 @@
+     }
+     if (!cb->_stTwins) cb->_stTwins = [NSMutableSet new];
+     if (![cb->_stTwins containsObject:t]) {
+-        if (t->_stTwin.fmt != im->fmt ? nvmtl_vk_cmd_blit_image_2d(&cb->_c, im, &t->_stTwin, im->w, im->h)
++        if (nvmtl_twin_converts(t, im) ? nvmtl_vk_cmd_blit_image_2d(&cb->_c, im, &t->_stTwin, im->w, im->h)
+                                       : nvmtl_vk_cmd_copy_image_sub(&cb->_c, im, 0, 0, 0, 0, &t->_stTwin, 0, 0, 0, 0, im->w, im->h)) return NULL;
+         [cb->_stTwins addObject:t];
+         nvmtl_retain_resource(cb, t);
+@@ -1288,7 +1296,7 @@
+ static void nvmtl_storage_twins_out(NVMTLCommandBuffer *cb) {
+     for (NVMTLTexture *t in cb->_stTwins) {
+         nvk_image *im = [t nvi];
+-        if (t->_stTwin.fmt != im->fmt ? nvmtl_vk_cmd_blit_image_2d(&cb->_c, &t->_stTwin, im, im->w, im->h)
++        if (nvmtl_twin_converts(t, im) ? nvmtl_vk_cmd_blit_image_2d(&cb->_c, &t->_stTwin, im, im->w, im->h)
+                                       : nvmtl_vk_cmd_copy_image_sub(&cb->_c, &t->_stTwin, 0, 0, 0, 0, im, 0, 0, 0, 0, im->w, im->h)) {
+             nvlog("storage twin: copy back to the %ux%u texture FAILED", im->w, im->h); continue; }
+         nvmtl_vk_cmd_prepare_sampled_image(&cb->_c, &t->_stTwin, 1);
+@@ -4168,6 +4176,8 @@
+     nvmtl_vk_cmd_bind_pipeline(&_cb->_c,&selected->_p);
+     nvmtl_bind_embedded(_cb, NVMTL_SET_VERTEX,   (NVMTLFunction *)_ps->_descriptor.vertexFunction,   _vbufAt, _vbufOff);
+     nvmtl_bind_embedded(_cb, NVMTL_SET_FRAGMENT, (NVMTLFunction *)_ps->_descriptor.fragmentFunction, _fbufAt, _fbufOff);
++    nvmtl_bind_levels(_cb, NVMTL_SET_VERTEX,   (NVMTLFunction *)_ps->_descriptor.vertexFunction);
++    nvmtl_bind_levels(_cb, NVMTL_SET_FRAGMENT, (NVMTLFunction *)_ps->_descriptor.fragmentFunction);
+     nvmtl_vk_cmd_bind_set(&_cb->_c,&selected->_p);
+     return YES;
+ }
+@@ -4545,6 +4555,7 @@
+     else {
+     if (nvmtl_hz_bind_texture(&_cb->_c, [nt nvi], nvmtl_hz_untracked_tex(nt), NVMTL_SET_VERTEX, (uint32_t)i, [nt nvsampleview])) nvlog("setVertexTexture: bind FAILED");
+     nvmtl_hz_bind_storage(&_cb->_c, [nt nvi], nvmtl_hz_untracked_tex(nt), NVMTL_SET_VERTEX, (uint32_t)i, nt->_stex ? [nt nvview] : NULL);
++    nvmtl_level_note(_cb, NVMTL_SET_VERTEX, i, nt);
+     }
+ }
+ - (void)setFragmentSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i {
+@@ -4581,6 +4592,7 @@
+     else {
+     if (nvmtl_hz_bind_texture(&_cb->_c, [nt nvi], nvmtl_hz_untracked_tex(nt), NVMTL_SET_FRAGMENT, (uint32_t)i, [nt nvsampleview])) nvlog("setFragmentTexture: bind FAILED");
+     nvmtl_hz_bind_storage(&_cb->_c, [nt nvi], nvmtl_hz_untracked_tex(nt), NVMTL_SET_FRAGMENT, (uint32_t)i, nt->_stex ? [nt nvview] : NULL);
++    nvmtl_level_note(_cb, NVMTL_SET_FRAGMENT, i, nt);
+     if (!nt->_stex && (nt.usage & MTLTextureUsageShaderWrite)) {
+         // a fragment shader writing a texture that has no storage view writes the dummy: say which texture, once per shape
+         // OpenGL rebinds every texture before each draw, and its textures carry ShaderWrite: this runs thousands of times
+@@ -6642,6 +6654,7 @@
+     }
+     nvmtl_retain_resource(_cb, selected);
+     nvmtl_bind_embedded_enc(_cb, NVMTL_SET_VERTEX, _ps->_function, self);
++    nvmtl_bind_levels(_cb, NVMTL_SET_VERTEX, _ps->_function);
+     return selected;
+ }
+ static int nvmtl_zprobe_on(void);
+@@ -6830,6 +6843,7 @@
+     if (nvmtl_vk_cmd_prepare_sampled_image(&_cb->_c, [nt nvi], nt->_stex)) { nvlog("compute setTexture: image layout preparation refused"); return; }
+     if (nvmtl_hz_bind_texture(&_cb->_c, [nt nvi], nvmtl_hz_untracked_tex(nt), NVMTL_SET_VERTEX, (uint32_t)i, [nt nvsampleview])) nvlog("compute setTexture: bind FAILED");
+     nvmtl_hz_bind_storage(&_cb->_c, [nt nvi], nvmtl_hz_untracked_tex(nt), NVMTL_SET_VERTEX, (uint32_t)i, nvmtl_storage_view_for(_cb, nt, nt->_stex || nvmtl_function_writes_texture(_ps ? _ps->_function : nil, i)));
++    nvmtl_level_note(_cb, NVMTL_SET_VERTEX, i, nt);
+     }
+ }
+ - (void)nvmtlE78Barrier:(BOOL)indirect {
+@@ -7830,6 +7844,7 @@
+ }
+ - (void)dealloc {
+     nvmtl_res2_cb_done(self);
++    free(_levelTex); _levelTex = NULL;
+     if (!_committed && _c.cb) nvmtl_vk_cmd_abandon(&_c);
+     [self nvmtlReleaseCapacity];
+     @synchronized ([NVMTLCommandBuffer class]) {
+--- a/nvmtl_copy_compat.h
++++ b/nvmtl_copy_compat.h
+@@ -30,6 +30,7 @@
+     if (f >= 113 && f <= 115) return 16;            /* R64G64 */
+     if (f >= 116 && f <= 118) return 24;            /* R64G64B64 */
+     if (f >= 119 && f <= 121) return 32;            /* R64G64B64A64 */
++    if (f == 1000470001u) return 1;                 /* A8_UNORM: the storage copy of an A8Unorm texture, which is an R8 image */
+     if (f == 122 || f == 123) return 4;             /* B10G11R11_UFLOAT, E5B9G9R9_UFLOAT */
+     /* 124-130 are depth/stencil: exact match only */
+     if (f >= 131 && f <= 146) return 100 + (f - 131) / 2;   /* BC1 RGB, BC1 RGBA, BC2, BC3, BC4, BC5, BC6H, BC7 - each a UNORM/SRGB or UNORM/SNORM pair */
+--- a/nvmtl_hazard.h
++++ b/nvmtl_hazard.h
+@@ -432,6 +432,9 @@
+ { nvmtl_hz_pend_res(c, im, 2, untracked != 0); int r = nvmtl_vk_bind_texture_view(c, set, index, view); nvmtl_hz_pend_clear(c); return r; }
+ int nvmtl_hz_bind_storage(nvk_cmdbuf *c, const nvk_image *im, int untracked, uint32_t set, uint32_t index, void *view)
+ { nvmtl_hz_pend_res(c, im, 2, untracked != 0); int r = nvmtl_vk_bind_storage_view(c, set, index, view); nvmtl_hz_pend_clear(c); return r; }
++int nvmtl_vk_bind_level_view(nvk_cmdbuf *c, uint32_t set, uint32_t index, void *view);
++int nvmtl_hz_bind_level(nvk_cmdbuf *c, const nvk_image *im, int untracked, uint32_t set, uint32_t index, void *view)
++{ nvmtl_hz_pend_res(c, im, 2, untracked != 0); int r = nvmtl_vk_bind_level_view(c, set, index, view); nvmtl_hz_pend_clear(c); return r; }
+ int nvmtl_hz_bind_texel(nvk_cmdbuf *c, const nvk_image *im, int untracked, uint32_t set, uint32_t index, void *view, int storage)
+ { nvmtl_hz_pend_res(c, im, 2, untracked != 0); int r = nvmtl_vk_bind_texel_view(c, set, index, view, storage); nvmtl_hz_pend_clear(c); return r; }
+ // nvmtl_vk_bind_buffer itself names the buffer (any caller); this only says whether it is untracked.
+--- a/nvmtl_vk.c
++++ b/nvmtl_vk.c
+@@ -2254,6 +2254,7 @@
+ static const VkFormat nvmtl_vk_view2[] = {
+     VK_FORMAT_R16_UNORM, VK_FORMAT_R16_SNORM, VK_FORMAT_R16_UINT, VK_FORMAT_R16_SINT, VK_FORMAT_R16_SFLOAT,
+     VK_FORMAT_R8G8_UNORM, VK_FORMAT_R8G8_SNORM, VK_FORMAT_R8G8_UINT, VK_FORMAT_R8G8_SINT,
++    VK_FORMAT_A1R5G5B5_UNORM_PACK16,
+ };
+ static const VkFormat nvmtl_vk_view4[] = {
+     VK_FORMAT_R32_UINT, VK_FORMAT_R32_SINT, VK_FORMAT_R32_SFLOAT,
+@@ -3187,6 +3188,8 @@
+                  /* samplers a shader brought itself, parked in sampler slots it leaves free, and what each displaced */
+                  uint32_t park_mask[2]; uint8_t park_kind[2][NVMTL_NSAMP], park_saved_kind[2][NVMTL_NSAMP];
+                  void *park_h[2][NVMTL_NSAMP], *park_saved[2][NVMTL_NSAMP];
++                 /* views of single mip levels a shader writes (nvmtl_vk_bind_level_view), parked the same way in free storage slots */
++                 uint64_t lvl_mask[2][2]; uint8_t lvl_saved_kind[2][NVMTL_NSTEX]; void *lvl_h[2][NVMTL_NSTEX], *lvl_saved[2][NVMTL_NSTEX];
+                  hz_ent hk[2][NVMTL_NBIND]; const void *hkh[2][NVMTL_NBIND];   /* hazard keys of the bound resources */
+                  uint64_t hzdirty[2][(NVMTL_NBIND + 63) / 64];
+                  uint64_t hzbound[2][(NVMTL_NBIND + 63) / 64];   /* slots holding a tracked resource */
+@@ -10268,9 +10271,43 @@
+     if (!r && !same && c->table && set < 2) { extern uint32_t nvmtl_bl_slot(void *); ((nvmtl_bindtable *)c->table)->s[set][NVMTL_NBUF + index].size = view ? nvmtl_bl_slot(view) : 0; }
+     return r;
+ }
++// t.write(color, coord, lod) with lod > 0: a Vulkan storage descriptor names one mip level, so the translator writes level n
++// through a storage image of its own, in a storage slot the shader leaves free (level_image_var in its write_read.rs). The view
++// of that level is bound there for the shader's draws and dispatches, and what the app had in the slot is put back after.
++int nvmtl_vk_bind_level_view(nvk_cmdbuf *c, uint32_t set, uint32_t index, void *view)
++{
++    if (index >= NVMTL_NSTEX || set > 1) return -1;
++    const uint32_t b = NVMTL_STEX_BASE + index; const uint64_t bit = 1ull << (index & 63);
++    nvmtl_bindtable *t = (nvmtl_bindtable *)c->table;
++    const uint8_t kind = t ? t->s[set][b].kind : NVMTL_SLOT_NONE;
++    void *h = t ? t->s[set][b].h : NULL;
++    const int parked = t && (t->lvl_mask[set][index >> 6] & bit) && h == t->lvl_h[set][index];
++    nvmtl_fx_bind_storage(&c->fx, index, view);
++    int r = nvmtl_bind_slot(c, set, b, view ? NVMTL_SLOT_TEX : NVMTL_SLOT_NONE, view, 0);
++    if (r) return r;
++    t = (nvmtl_bindtable *)c->table;
++    if (!parked) { t->lvl_saved_kind[set][index] = kind; t->lvl_saved[set][index] = h; }
++    t->lvl_h[set][index] = t->s[set][b].h;
++    t->lvl_mask[set][index >> 6] |= bit;
++    return 0;
++}
++// Every level view of this set that is not in keep hands its slot back.
++void nvmtl_vk_level_views_keep(nvk_cmdbuf *c, uint32_t set, const uint64_t keep[2])
++{
++    nvmtl_bindtable *t = c ? (nvmtl_bindtable *)c->table : NULL;
++    if (!t || set > 1) return;
++    for (uint32_t w = 0; w < 2; w++)
++        for (uint64_t drop = t->lvl_mask[set][w] & ~keep[w]; drop; drop &= drop - 1) {
++            const uint32_t i = w * 64 + (uint32_t)__builtin_ctzll(drop), b = NVMTL_STEX_BASE + i;
++            if (t->s[set][b].h == t->lvl_h[set][i]) nvmtl_bind_slot(c, set, b, t->lvl_saved_kind[set][i], t->lvl_saved[set][i], 0);
++            t->lvl_mask[set][w] &= ~(1ull << (i & 63));
++        }
++}
+ int nvmtl_vk_bind_storage_view(nvk_cmdbuf *c, uint32_t set, uint32_t index, void *view)
+ {
+     if (index >= NVMTL_NSTEX) return -1;
++    // the app set this slot itself, so a level view parked here has nothing to hand back
++    if (set <= 1 && c->table) ((nvmtl_bindtable *)c->table)->lvl_mask[set][index >> 6] &= ~(1ull << (index & 63));
+     nvmtl_fx_bind_storage(&c->fx, index, view);
+     return nvmtl_bind_slot(c, set, NVMTL_STEX_BASE + index, view ? NVMTL_SLOT_TEX : NVMTL_SLOT_NONE, view, 0);
+ }
+--- a/nvmtl_vk.h
++++ b/nvmtl_vk.h
+@@ -302,6 +302,9 @@
+ void nvmtl_hz_use_heap(nvk_cmdbuf *c, int tracked, void *mem, size_t size, int legacy);
+ int  nvmtl_hz_bind_texture(nvk_cmdbuf *c, const nvk_image *im, int untracked, uint32_t set, uint32_t index, void *view);
+ int  nvmtl_hz_bind_storage(nvk_cmdbuf *c, const nvk_image *im, int untracked, uint32_t set, uint32_t index, void *view);
++int  nvmtl_hz_bind_level(nvk_cmdbuf *c, const nvk_image *im, int untracked, uint32_t set, uint32_t index, void *view);
++int  nvmtl_vk_bind_level_view(nvk_cmdbuf *c, uint32_t set, uint32_t index, void *view);
++void nvmtl_vk_level_views_keep(nvk_cmdbuf *c, uint32_t set, const uint64_t keep[2]);
+ int  nvmtl_hz_bind_texel(nvk_cmdbuf *c, const nvk_image *im, int untracked, uint32_t set, uint32_t index, void *view, int storage);
+ int  nvmtl_hz_bind_buffer(nvk_cmdbuf *c, int untracked, uint32_t set, uint32_t index, nvk_buffer *b, size_t offset);
+ void nvmtl_vk_hz_counts(uint64_t out[32]);

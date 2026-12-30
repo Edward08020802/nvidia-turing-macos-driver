@@ -1,0 +1,10 @@
+# patches of nullmoth 3.2's Metal plugin (plugin/ at tag v3.2), in this order; paths from tools/
+nvmtl32/resset-noclasslist.patch    # apps such as Messages no longer crash in objc_getClassList
+nvrtd3/plugin-lazy32.patch          # the Vulkan device is made on first use (only with the boot-arg nvrtd3=1)
+nvsurfin/surfin-ws.patch            # WindowServer: no re-upload of whole video frames when BAR1 is full
+nvxsurf/publish.patch               # iOS Simulator: a surface is published after the GPU wrote it
+nvxsurf/partial.patch               # iOS Simulator: partial redraws
+nvtex/plugin-texture.patch          # writes to mip levels, A8 and BGR5A1 formats
+nvtess/plugin-stagein.patch         # compute stage-in: tessellation in MoltenVK games
+nvpass/plugin-passgap.patch         # attachments that a pipeline and its pass do not share
+nvffsurf/plugin-firefox.patch       # Firefox tiles reach a screen on the Intel GPU in time (no black or stale areas)

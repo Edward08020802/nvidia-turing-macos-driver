@@ -1,0 +1,936 @@
+On top of translator-3.2-port.patch: shaders of Apple's iOS Simulator that the translator refused (a private union read through other types,
+a texture that reaches its sample call through a phi, a byte table indexed through a selected pointer).
+
+--- a/wrapper/src/lib.rs
++++ b/wrapper/src/lib.rs
+@@ -349,6 +349,26 @@
+                 })
+                 .map_err(|e2| format!("{e}; retry {how}: {e2}"))
+         }
++        // A private union read by a helper through other types (Apple's simulator ASTC decoder): the helper gets the
++        // stored vector by value and a byte copy of it (union_view.rs). Only a refusal gets here.
++        Err(e) if e.contains("a struct member index must be an OpConstant")
++            || (e.contains("the index path selects") && e.contains("but the result pointer points to")) =>
++        {
++            let Some(rewritten) = union_view::rewrite(ll) else { return Err(e) };
++            // The same helper may index a byte table through a selected pointer. Keep
++            // the unselected load out of the byte-table loop (see ptr_select.rs).
++            let guarded = ptr_select::rewrite(&rewritten);
++            let rewritten = guarded.as_deref().unwrap_or(&rewritten);
++            dump_retry_ll(rewritten);
++            translate(rewritten).map_err(|retry| format!("{e}; retry with the private union passed by value: {retry}"))
++        }
++        // A texture reaching its sample call through a phi (the simulator's wallpaper shader): merged as an index and
++        // rebuilt as a select chain over the texture arguments (texture_phi.rs). Only a refusal gets here.
++        Err(e) if e.contains("owned SampledImage image, sampler, and result types are inconsistent") => {
++            let Some(rewritten) = texture_phi::rewrite(ll) else { return Err(e) };
++            dump_retry_ll(&rewritten);
++            translate(&rewritten).map_err(|retry| format!("{e}; retry with the texture phi merged as an index: {retry}"))
++        }
+         Err(e) => Err(e),
+     }
+ }
+@@ -895,6 +915,9 @@
+ mod g2_inline;
+ mod linearize;
+ mod uniform_cbuf;
++mod union_view;
++mod texture_phi;
++mod ptr_select;
+ 
+ // Pipeline-local GL optimization. The caller identifies the Metal slot from AIR;
+ // failure leaves its already compiled physical-address pipeline available.
+--- a/wrapper/src/ptr_select.rs
++++ b/wrapper/src/ptr_select.rs
+@@ -0,0 +1,152 @@
++//! Keep a byte load through a selected device pointer on the chosen path.
++//!
++//! The simulator ASTC decoder selects zeroPartitionTables or partitionTables + offset,
++//! then indexes that pointer in a loop. For one partition the unused offset wraps to
++//! several GiB. Lowering to two loads and a value select faults the T2000. Selecting
++//! ptrtoint values avoided the fault but returned the wrong partition on real blocks.
++//! Split the block at the load and merge the bytes. This runs only on a union retry.
++
++use super::union_view::local_names;
++
++const GEP: &str = "getelementptr inbounds i8, ptr addrspace(1) ";
++const PTR: &str = ", ptr addrspace(1) ";
++
++fn local(s: &str) -> Option<&str> {
++    (s.len() > 1 && s.starts_with('%') && s[1..].bytes().all(|c| c.is_ascii_alphanumeric() || b"._$".contains(&c))).then_some(s)
++}
++
++fn definition(line: &str) -> Option<(&str, &str)> {
++    let (name, rhs) = line.trim().split_once(" = ")?;
++    Some((local(name)?, rhs))
++}
++
++// An extra use (including one in another block) would still need the old pointer.
++fn sole_user(body: &[&str], name: &str, def: usize) -> Option<usize> {
++    let mut found = None;
++    for (i, line) in body.iter().enumerate() {
++        if i == def || !line.contains(name) { continue; }
++        for (_, v) in local_names(line.split(';').next()?) {
++            if v == name && found.replace(i).is_some() { return None; }
++        }
++    }
++    found
++}
++
++fn split(body: &[&str], i: usize) -> Option<String> {
++    let (sel, rhs) = definition(body[i])?;
++    let (cond, arms) = rhs.strip_prefix("select i1 ")?.split_once(PTR)?;
++    let (a, b) = arms.split_once(PTR)?;
++    let (cond, a, b) = (local(cond)?, local(a)?, local(b)?);
++    // Only the two-buffer form: an argument and an adjacent byte offset
++    // into a different argument. Both must be read-only device buffers.
++    let (offset_ptr, offset_gep) = definition(body[i.checked_sub(1)?])?;
++    let base = offset_gep.strip_prefix(GEP)?.split_once(", i64 ")?.0;
++    let arg = |v: &str| body[0].split(',').any(|p| {
++        p.contains("ptr addrspace(1) ") && p.split_whitespace().any(|w| w == "readonly")
++            && p.split_whitespace().last() == Some(v)
++    });
++    if b != offset_ptr || a == base || !arg(a) || !arg(base) { return None; }
++    let j = sole_user(body, sel, i)?;
++    let (ptr, gep) = definition(body[j])?;
++    let (source, index) = gep.strip_prefix(GEP)?.split_once(", i64 ")?;
++    if j <= i || source != sel || local(index).is_none() || sole_user(body, ptr, j)? != j+1 { return None; }
++    let (value, load) = definition(body.get(j+1)?)?;
++    let suffix = load.strip_prefix("load i8, ptr addrspace(1) ")?.strip_prefix(ptr)?;
++    if suffix != ", align 1" && !suffix.starts_with(", align 1, !tbaa ") { return None; }
++    let label = body[..j].iter().rev().find_map(|line| line.split(';').next()?.trim().strip_suffix(':'))?;
++    let pred = format!("%{label}");
++    local(&pred)?;
++    // The branch takes the place of the old GEP. Preserve numbered SSA slots,
++    // including the original select (now just a copy of the condition).
++    let mut out = Vec::new();
++    for (k, line) in body.iter().enumerate() {
++        if k == i {
++            out.push(format!("  {sel} = icmp eq i1 {cond}, true"));
++        } else if k == j {
++            out.push(format!("  br i1 {sel}, label %nvtab.a, label %nvtab.b
++nvtab.a:
++  %nvtab.ptr = {GEP}{a}, i64 {index}
++  %nvtab.va = load i8, ptr addrspace(1) %nvtab.ptr{suffix}
++  br label %nvtab.join
++nvtab.b:
++  {ptr} = {GEP}{b}, i64 {index}
++  %nvtab.vb = load i8, ptr addrspace(1) {ptr}{suffix}
++  br label %nvtab.join
++nvtab.join:
++  {value} = phi i8 [ %nvtab.va, %nvtab.a ], [ %nvtab.vb, %nvtab.b ]"));
++        } else if k == j+1 {
++            continue;
++        } else if line.contains(" = phi ") && line.contains(&pred) {
++            // The old terminator now belongs to the join, including backedges.
++            let fixed = line.replace(&format!(", {pred} ]"), ", %nvtab.join ]");
++            if local_names(&fixed).iter().any(|&(_, v)| v == pred) { return None; }
++            out.push(fixed);
++        } else {
++            out.push(line.to_string());
++        }
++    }
++    Some(out.join("\n"))
++}
++
++pub fn rewrite(ll: &str) -> Option<String> {
++    if !ll.contains("select i1 ") || !ll.contains(GEP) || ll.contains("nvtab.") { return None; }
++    let lines: Vec<_> = ll.lines().collect();
++    for (start, line) in lines.iter().enumerate() {
++        if !line.starts_with("define internal ") { continue; }
++        let end = start + lines[start..].iter().position(|l| *l == "}")?;
++        let body = &lines[start..=end];
++        for (i, l) in body.iter().enumerate() {
++            if !l.contains(" = select i1 ") || !l.contains(PTR) { continue; }
++            if let Some(replacement) = split(body, i) {
++                let mut out = lines.clone();
++                out.splice(start..=end, [replacement.as_str()]);
++                return Some(out.join("\n") + if ll.ends_with('\n') { "\n" } else { "" });
++            }
++        }
++    }
++    None
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    const LL: &str = "define internal i8 @h(ptr addrspace(1) readonly %t, ptr addrspace(1) readonly %z, i64 %o, i1 %c) {
++entry:
++  %g = getelementptr inbounds i8, ptr addrspace(1) %t, i64 %o
++  %s = select i1 %c, ptr addrspace(1) %z, ptr addrspace(1) %g
++  br label %loop
++loop:
++  %p = getelementptr inbounds i8, ptr addrspace(1) %s, i64 %o
++  %v = load i8, ptr addrspace(1) %p, align 1
++  br label %exit
++exit:
++  %r = phi i8 [ %v, %loop ]
++  ret i8 %r
++}
++";
++    #[test]
++    fn only_loads_the_chosen_byte() {
++        let out = rewrite(LL).unwrap();
++        assert!(out.contains("br i1 %s, label %nvtab.a, label %nvtab.b"));
++        assert!(out.contains("nvtab.a:\n  %nvtab.ptr = getelementptr inbounds i8, ptr addrspace(1) %z,"));
++        assert!(out.contains("nvtab.b:\n  %p = getelementptr inbounds i8, ptr addrspace(1) %g,"));
++        assert!(out.contains("%v = phi i8 [ %nvtab.va, %nvtab.a ], [ %nvtab.vb, %nvtab.b ]"));
++        assert!(out.contains("%r = phi i8 [ %v, %nvtab.join ]"));
++        assert!(rewrite(&out).is_none());
++    }
++    #[test]
++    fn accepts_additional_argument_attributes() {
++        let runtime = LL.replace("readonly ", "noundef readonly captures(none) ");
++        assert!(rewrite(&runtime).is_some());
++        assert!(rewrite(&runtime.replace("readonly ", "")).is_none());
++    }
++    #[test]
++    fn skips_other_pointer_shapes() {
++        for s in [LL.replace("%z, ptr", "%t, ptr"), LL.replace("load i8", "load volatile i8"),
++                  LL.replace("  ret", "  %alias = bitcast ptr addrspace(1) %s to ptr addrspace(1)\n  ret"),
++                  LL.replace("  ret", "  %extra = load i8, ptr addrspace(1) %p, align 1\n  ret"),
++                  LL.replace("exit", "nvtab.join")] {
++            assert!(rewrite(&s).is_none(), "{s}");
++        }
++    }
++}
+--- a/wrapper/src/texture_phi.rs
++++ b/wrapper/src/texture_phi.rs
+@@ -0,0 +1,298 @@
++//! A texture picked by a phi, merged as an index instead.
++//!
++//! The iOS simulator's wallpaper shader (`space::rasterizeBackgroundFragment`) samples one of four gobo textures, picked
++//! partly by a switch and partly by selects, so the texture reaches its sample call through a phi:
++//!
++//! ```text
++//! 63:  %66 = select i1 %65, ptr addrspace(1) %13, ptr addrspace(1) %10
++//!      %67 = select i1 %64, ptr addrspace(1) %12, ptr addrspace(1) %66
++//! 68:  %69 = phi ptr addrspace(1) [ %11, %62 ], [ %67, %63 ]
++//!      %262 = call { <4 x half>, i8 } @air.sample_texture_2d.v4f16(ptr addrspace(1) %69, ...)
++//! ```
++//!
++//! The emitter follows a select of textures but not a phi of them ("owned SampledImage image, sampler, and result types
++//! are inconsistent"). Here, only after that refusal, every phi whose incoming values are texture arguments, selects of
++//! them or such phis becomes a phi of small integers (which texture), the selects it reads get the same integer select
++//! next to them, and the texture itself is rebuilt after the block's phis as a select chain over the arguments, which
++//! the emitter handles. Texture arguments are the entry function's parameters named `air.texture` in its metadata.
++
++use std::collections::{BTreeMap, HashMap, HashSet};
++
++fn local_names(s: &str) -> Vec<&str> {
++    let b = s.as_bytes();
++    let mut out = Vec::new();
++    let mut i = 0;
++    while i < b.len() {
++        if b[i] == b'%' && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || b[i - 1] == b'.')) {
++            let mut j = i + 1;
++            while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_' || b[j] == b'.' || b[j] == b'$') { j += 1; }
++            if j > i + 1 { out.push(&s[i..j]); }
++            i = j;
++        } else { i += 1; }
++    }
++    out
++}
++
++fn local_names_at(s: &str) -> Vec<(usize, String)> {
++    let mut out = Vec::new();
++    let mut from = 0;
++    for n in local_names(s) {
++        if let Some(at) = s[from..].find(n).map(|a| a + from) {
++            // the same text may start inside a longer name; local_names only returns whole tokens, in order
++            out.push((at, n.to_string()));
++            from = at + n.len();
++        }
++    }
++    out
++}
++
++fn def_name(line: &str) -> Option<&str> {
++    let t = line.trim_start();
++    if !t.starts_with('%') { return None; }
++    Some(&t[..t.find(" = ")?])
++}
++
++fn params_of(sig: &str) -> Vec<String> {
++    // the parameter list starts at the first '(' after the function's name
++    let Some(at) = sig.find('@') else { return Vec::new() };
++    let after = if sig[at + 1..].starts_with('"') { sig[at + 2..].find('"').map(|q| at + 2 + q + 1) } else { Some(at + 1) };
++    let Some(open) = after.and_then(|a| sig[a..].find('(').map(|o| a + o)) else { return Vec::new() };
++    let b = sig.as_bytes();
++    let (mut depth, mut start, mut out) = (0i32, open + 1, Vec::new());
++    let mut quote = false;
++    for k in open..b.len() {
++        let c = b[k];
++        if c == b'"' { quote = !quote; continue; }
++        if quote { continue; }
++        match c {
++            b'(' | b'<' | b'[' | b'{' => depth += 1,
++            b')' | b'>' | b']' | b'}' => {
++                depth -= 1;
++                if depth == 0 && c == b')' { out.push(sig[start..k].trim().to_string()); break; }
++            }
++            b',' if depth == 1 => { out.push(sig[start..k].trim().to_string()); start = k + 1; }
++            _ => {}
++        }
++    }
++    out.iter().map(|p| local_names(p).last().map(|s| s.to_string()).unwrap_or_default()).collect()
++}
++
++/// Entry function name -> the parameter positions its metadata marks as textures.
++fn texture_params(lines: &[String]) -> HashMap<String, HashSet<usize>> {
++    let mut nodes: HashMap<String, String> = HashMap::new();
++    for l in lines {
++        if let Some((k, v)) = l.split_once(" = !{") { if k.starts_with('!') && !k.contains(' ') { nodes.insert(k.to_string(), v.to_string()); } }
++    }
++    let mut out = HashMap::new();
++    for l in lines {
++        let Some(list) = ["!air.fragment = !{", "!air.vertex = !{", "!air.kernel = !{"].iter().find_map(|p| l.strip_prefix(p)) else { continue };
++        for entry in list.trim_end_matches('}').split(", ") {
++            let Some(node) = nodes.get(entry.trim()) else { continue };
++            let Some(name) = node.split("ptr @").nth(1).map(|r| r.split(',').next().unwrap_or("").trim_matches('"').to_string()) else { continue };
++            let mut set = HashSet::new();
++            // the node's argument list: !{ptr @f, !outputs, !args}; the args node lists one node per argument
++            for refn in node.split(", ").skip(1) {
++                let Some(args) = nodes.get(refn.trim().trim_end_matches('}')) else { continue };
++                for a in args.trim_end_matches('}').split(", ") {
++                    let Some(arg) = nodes.get(a.trim()) else { continue };
++                    if arg.contains("!\"air.texture\"") {
++                        if let Some(p) = arg.strip_prefix("i32 ").and_then(|r| r.split(',').next()).and_then(|n| n.parse::<usize>().ok()) { set.insert(p); }
++                    }
++                }
++            }
++            if !set.is_empty() { out.insert(name, set); }
++        }
++    }
++    out
++}
++
++pub fn rewrite(ll: &str) -> Option<String> {
++    let lines: Vec<String> = ll.lines().map(str::to_string).collect();
++    let textures = texture_params(&lines);
++    if textures.is_empty() { return None; }
++    let mut out_lines = lines.clone();
++    let mut changed = false;
++    // functions, bottom up so edits keep the indices above them
++    let mut funcs = Vec::new();
++    let mut cur = None;
++    for (i, l) in lines.iter().enumerate() {
++        if l.starts_with("define ") { cur = Some(i); } else if l == "}" { if let Some(s) = cur.take() { funcs.push((s, i)); } }
++    }
++    for &(fs, fe) in funcs.iter().rev() {
++        let sig = &lines[fs];
++        let Some(name) = sig.split('@').nth(1).map(|r| {
++            if let Some(q) = r.strip_prefix('"') { q.split('"').next().unwrap_or("").to_string() } else { r.split('(').next().unwrap_or("").to_string() }
++        }) else { continue };
++        let Some(pos) = textures.get(&name) else { continue };
++        let params = params_of(sig);
++        let tex: Vec<String> = { let mut v: Vec<usize> = pos.iter().copied().collect(); v.sort(); v.iter().filter_map(|&p| params.get(p).cloned()).collect() };
++        if tex.is_empty() { continue; }
++        // texture-valued selects and phis in this function
++        let mut sel: HashMap<String, (usize, String, String, String)> = HashMap::new();   // name -> (line, cond, a, b)
++        let mut phi: HashMap<String, (usize, Vec<(String, String)>)> = HashMap::new();     // name -> (line, [(value, block)])
++        for j in fs + 1..fe {
++            let l = lines[j].trim_start();
++            let Some(d) = def_name(l) else { continue };
++            let rhs = &l[d.len() + 3..];
++            if let Some(r) = rhs.strip_prefix("select i1 ") {
++                let parts: Vec<&str> = r.splitn(3, ", ").collect();
++                if parts.len() == 3 {
++                    if let (Some(a), Some(b)) = (parts[1].strip_prefix("ptr addrspace(1) "), parts[2].strip_prefix("ptr addrspace(1) ")) {
++                        sel.insert(d.to_string(), (j, parts[0].to_string(), a.trim().to_string(), b.split(',').next().unwrap_or("").trim().to_string()));
++                    }
++                }
++            } else if let Some(r) = rhs.strip_prefix("phi ptr addrspace(1) ") {
++                let mut inc = Vec::new();
++                for item in r.split("], ") {
++                    let item = item.trim().trim_start_matches('[').trim_end_matches(']').trim();
++                    let Some((v, bb)) = item.split_once(", ") else { inc.clear(); break };
++                    inc.push((v.trim().to_string(), bb.trim().to_string()));
++                }
++                if !inc.is_empty() { phi.insert(d.to_string(), (j, inc)); }
++            }
++        }
++        if phi.is_empty() { continue; }
++        // phis (and the selects they read) whose every value is a texture argument
++        let mut ok: HashMap<String, bool> = HashMap::new();
++        fn resolves(v: &str, tex: &[String], sel: &HashMap<String, (usize, String, String, String)>,
++                    phi: &HashMap<String, (usize, Vec<(String, String)>)>, ok: &mut HashMap<String, bool>, depth: u32) -> bool {
++            if tex.iter().any(|t| t == v) { return true; }
++            if depth > 32 { return false; }
++            if let Some(&r) = ok.get(v) { return r; }
++            ok.insert(v.to_string(), true);   // a phi cycle resolves when the rest of it does
++            let r = if let Some((_, _, a, b)) = sel.get(v) { resolves(a, tex, sel, phi, ok, depth + 1) && resolves(b, tex, sel, phi, ok, depth + 1) }
++                    else if let Some((_, inc)) = phi.get(v) { inc.iter().all(|(x, _)| resolves(x, tex, sel, phi, ok, depth + 1)) }
++                    else { false };
++            ok.insert(v.to_string(), r);
++            r
++        }
++        let targets: Vec<String> = phi.keys().filter(|p| resolves(p, &tex, &sel, &phi, &mut ok, 0)).cloned().collect();
++        if targets.is_empty() { continue; }
++        // the closure of selects / phis the targets read
++        let mut need_sel: HashSet<String> = HashSet::new();
++        let mut need_phi: HashSet<String> = targets.iter().cloned().collect();
++        let mut stack: Vec<String> = targets.clone();
++        while let Some(v) = stack.pop() {
++            let reads: Vec<String> = if let Some((_, _, a, b)) = sel.get(&v) { vec![a.clone(), b.clone()] }
++                                     else if let Some((_, inc)) = phi.get(&v) { inc.iter().map(|x| x.0.clone()).collect() } else { vec![] };
++            for r in reads {
++                if sel.contains_key(&r) && need_sel.insert(r.clone()) { stack.push(r); }
++                else if phi.contains_key(&r) && need_phi.insert(r.clone()) { stack.push(r); }
++            }
++        }
++        // only the texture arguments these phis can pick, in argument order: the select chain names nothing else
++        let mut picked: Vec<String> = Vec::new();
++        for v in need_sel.iter().flat_map(|s| { let (_, _, a, b) = &sel[s]; [a.clone(), b.clone()] })
++            .chain(need_phi.iter().flat_map(|p| phi[p].1.iter().map(|x| x.0.clone()).collect::<Vec<_>>())) {
++            if tex.contains(&v) && !picked.contains(&v) { picked.push(v); }
++        }
++        picked.sort_by_key(|v| tex.iter().position(|t| t == v));
++        let tex = picked;
++        let ix = |v: &str| -> String {
++            if let Some(k) = tex.iter().position(|t| t == v) { k.to_string() } else { format!("{v}.tix") }
++        };
++        // edits: line -> replacement lines (bottom up)
++        let mut edits: BTreeMap<usize, Vec<String>> = BTreeMap::new();
++        for s in &need_sel {
++            let (j, c, a, b) = &sel[s];
++            edits.entry(*j).or_insert_with(|| vec![lines[*j].clone()]).push(format!("  {s}.tix = select i1 {c}, i32 {}, i32 {}", ix(a), ix(b)));
++        }
++        // each use of a merged phi gets its own select chain right before it, in the use's block: the emitter turns a
++        // texture select at its sample into one sample per texture and a select of the results, and follows it only there
++        let mut uses: BTreeMap<usize, Vec<String>> = BTreeMap::new();
++        let mut renames: HashMap<usize, Vec<(String, String)>> = HashMap::new();
++        for p in &need_phi {
++            let (j, inc) = &phi[p];
++            let items: Vec<String> = inc.iter().map(|(v, bb)| format!("[ {}, {bb} ]", ix(v))).collect();
++            edits.insert(*j, vec![format!("  {p}.tix = phi i32 {}", items.join(", "))]);
++            for u in fs + 1..fe {
++                if u == *j || !local_names(&lines[u]).contains(&p.as_str()) { continue; }
++                let ul = lines[u].trim_start();
++                let ud = def_name(ul).map(str::to_string);
++                // the merge's own selects and phis read the index, not the texture
++                if ud.as_ref().is_some_and(|d| need_sel.contains(d) || need_phi.contains(d)) { continue; }
++                if ul.split(" = ").nth(1).is_some_and(|r| r.starts_with("phi ")) { return None; }
++                let tag = format!("{p}.u{u}");
++                let mut chain = Vec::new();
++                let mut prev = tex[0].clone();
++                for (k, t) in tex.iter().enumerate().skip(1) {
++                    let res = if k + 1 == tex.len() { tag.clone() } else { format!("{tag}.sel{k}") };
++                    chain.push(format!("  {tag}.is{k} = icmp eq i32 {p}.tix, {k}"));
++                    chain.push(format!("  {res} = select i1 {tag}.is{k}, ptr addrspace(1) {t}, ptr addrspace(1) {prev}"));
++                    prev = res;
++                }
++                if tex.len() == 1 { chain.push(format!("  {tag} = select i1 true, ptr addrspace(1) {}, ptr addrspace(1) {}", tex[0], tex[0])); }
++                uses.entry(u).or_default().extend(chain);
++                renames.entry(u).or_default().push((p.clone(), tag));
++            }
++        }
++        for (u, chain) in uses {
++            let mut line = edits.get(&u).and_then(|e| e.first().cloned()).unwrap_or_else(|| lines[u].clone());
++            for (from, to) in renames.get(&u).into_iter().flatten() {
++                // the phi's own name, as a whole token
++                let mut out = String::new();
++                let mut last = 0;
++                for (at, name) in local_names_at(&line) {
++                    if &name == from { out.push_str(&line[last..at]); out.push_str(to); last = at + name.len(); }
++                }
++                out.push_str(&line[last..]);
++                line = out;
++            }
++            let mut v = chain;
++            v.push(line);
++            if let Some(e) = edits.get(&u) { v.extend(e.iter().skip(1).cloned()); }
++            edits.insert(u, v);
++        }
++        for (j, repl) in edits.into_iter().rev() {
++            out_lines.splice(j..j + 1, repl);
++        }
++        changed = true;
++    }
++    if !changed { return None; }
++    let mut s = out_lines.join("\n");
++    if ll.ends_with('\n') { s.push('\n'); }
++    Some(s)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    const SAMPLE: &str = "define <4 x half> @\"f\"(<4 x float> %0, ptr addrspace(1) %1, ptr addrspace(1) %2, ptr addrspace(1) %3, i16 %w) {\n\
++  br label %a\n\
++a:\n  switch i16 %w, label %b [\n    i16 2, label %c\n  ]\n\
++b:\n  %c3 = icmp eq i16 %w, 3\n  %s = select i1 %c3, ptr addrspace(1) %3, ptr addrspace(1) %1\n  br label %c\n\
++c:\n  %t = phi ptr addrspace(1) [ %2, %a ], [ %s, %b ]\n  %x = phi i16 [ 0, %a ], [ 1, %b ]\n\
++  %r = tail call { <4 x half>, i8 } @air.sample_texture_2d.v4f16(ptr addrspace(1) %t, ptr addrspace(2) null, <2 x float> zeroinitializer, i1 true, <2 x i32> zeroinitializer, i1 false, float 0.0, float 0.0, i32 0)\n\
++  ret <4 x half> zeroinitializer\n}\n\
++!air.fragment = !{!9}\n!9 = !{ptr @\"f\", !10, !12}\n!10 = !{}\n!12 = !{!13, !14, !15}\n\
++!13 = !{i32 1, !\"air.texture\", !\"air.location_index\", i32 0, i32 1}\n!14 = !{i32 2, !\"air.texture\", !\"air.location_index\", i32 1, i32 1}\n\
++!15 = !{i32 3, !\"air.texture\", !\"air.location_index\", i32 2, i32 1}\n";
++
++    #[test]
++    fn merges_an_index_instead_of_a_texture() {
++        let out = rewrite(SAMPLE).expect("rewritten");
++        assert!(out.contains("%s.tix = select i1 %c3, i32 2, i32 0"), "{out}");
++        assert!(out.contains("%t.tix = phi i32 [ 1, %a ], [ %s.tix, %b ]"), "{out}");
++        // the chain sits right before the sample, which now reads it
++        let chain = out.find("%t.u").unwrap();
++        let sample = out.find("@air.sample_texture_2d.v4f16(ptr addrspace(1) %t.u").expect("sample reads the chain");
++        assert!(chain < sample && out[chain..sample].lines().count() <= 6, "{out}");
++        assert!(out.contains("select i1 %t.u") && out.contains(".is2, ptr addrspace(1) %3, ptr addrspace(1) %t.u"), "{out}");
++        assert!(!out.contains("%t = phi ptr"), "{out}");
++    }
++}
++
++#[cfg(test)]
++mod case_debug {
++    #[test]
++    #[ignore]
++    fn on_case_file() {
++        let p = std::env::var("TEXTURE_PHI_CASE").unwrap();
++        let s = std::fs::read_to_string(p).unwrap();
++        let lines: Vec<String> = s.lines().map(str::to_string).collect();
++        eprintln!("textures: {:?}", super::texture_params(&lines));
++        let r = super::rewrite(&s);
++        eprintln!("rewritten: {}", r.is_some());
++        if let (Some(r), Ok(o)) = (r, std::env::var("TEXTURE_PHI_OUT")) { std::fs::write(o, r).unwrap(); }
++    }
++}
+--- a/wrapper/src/union_view.rs
++++ b/wrapper/src/union_view.rs
+@@ -0,0 +1,435 @@
++//! A private union read through other types by a helper, passed by value instead.
++//!
++//! Apple's ASTC decoder for the iOS simulator (`astc`, MTLSimImplementation: the simulator decodes ASTC textures on the
++//! host GPU) keeps each 16-byte block in a private `union Everything { uint4 ... }` and hands its address to a helper
++//! that is not inlined, which reads it as one 64-bit word, as four 16-bit halves at byte 8 and as single bytes at
++//! computed offsets (also passed on to another helper):
++//!
++//! ```text
++//!   %8 = alloca %union.Everything, align 16                      %union.Everything = type { <4 x i32> }
++//!   %34 = getelementptr inbounds %union.Everything, ptr %8, i64 0, i32 0
++//!   store <4 x i32> %33, ptr %34, align 16
++//!   %37 = call fastcc i32 @_Z15DecodeASTC_RGBA...(ptr nonnull %8, ...)
++//! in the helper:
++//!   %16 = load i64, ptr %15                                     %15 = bitcast ptr %0 to ptr
++//!   %64 = load <4 x i16>, ptr %63                               via getelementptr %union.Everything, ptr %0, i64 0, i32 0, i64 2
++//!   %449 = getelementptr inbounds i8, ptr %406, i64 %448         a byte at a computed offset
++//! ```
++//!
++//! The emitter types the helper's pointer as the union and turns the byte offset into a struct member index, which is
++//! not a constant ("a struct member index must be an OpConstant"); retyping the union only moves the refusal to the
++//! other views ("the index path selects ... but the result pointer points to ..."). Here, only after such a refusal,
++//! the helper is given the stored vector itself as one more argument: every read of the block at a constant offset
++//! becomes lanes of that value (shufflevector / extractelement and a bitcast), and every other view of the block (the
++//! byte reads, the pointer passed on) goes to a private `[N x i8]` copy the helper builds from the value at its entry.
++//!
++//! Narrow on purpose: one union `{ <K x i32> }` in a private alloca, written once by a vector store in the same block
++//! as the only call that takes it, to an internal helper called from nowhere else; in the helper the block is only
++//! read (no store through it, a pointer passed on only to a `readonly` parameter). Anything else leaves the module as
++//! it was and the refusal reads as before.
++
++use std::collections::HashMap;
++
++pub(super) fn local_names(s: &str) -> Vec<(usize, &str)> {
++    let b = s.as_bytes();
++    let mut out = Vec::new();
++    let mut i = 0;
++    while i < b.len() {
++        if b[i] == b'%' && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || b[i - 1] == b'.')) {
++            let mut j = i + 1;
++            while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_' || b[j] == b'.' || b[j] == b'$') { j += 1; }
++            if j > i + 1 { out.push((i, &s[i..j])); }
++            i = j;
++        } else { i += 1; }
++    }
++    out
++}
++
++fn mentions(line: &str, name: &str) -> bool { local_names(line).iter().any(|&(_, n)| n == name) }
++
++fn def_name(line: &str) -> Option<&str> {
++    let t = line.trim_start();
++    if !t.starts_with('%') { return None; }
++    let eq = t.find(" = ")?;
++    Some(&t[..eq])
++}
++
++fn is_label(line: &str) -> bool {
++    let t = line.trim_end();
++    !t.starts_with(' ') && !t.is_empty() && (t.ends_with(':') || t.contains(":  ") || t.contains(": ;")) && !t.starts_with(';')
++        && !t.starts_with("define") && !t.starts_with('}')
++}
++
++/// The argument list of the call or definition whose callee name ends at `at` (the '(' right after it): the span between
++/// the parentheses and the top-level comma-separated items.
++fn arg_span(line: &str, open: usize) -> Option<(usize, usize, Vec<(usize, usize)>)> {
++    let b = line.as_bytes();
++    if b.get(open) != Some(&b'(') { return None; }
++    let (mut depth, mut items, mut start) = (0i32, Vec::new(), open + 1);
++    let mut angle = 0i32;
++    let mut q = false;
++    for (k, &c) in b.iter().enumerate().skip(open) {
++        if c == b'"' { q = !q; continue; }
++        if q { continue; }
++        match c {
++            b'(' => depth += 1,
++            b')' => {
++                depth -= 1;
++                if depth == 0 { items.push((start, k)); return Some((open + 1, k, items)); }
++            }
++            b'<' => angle += 1,
++            b'>' => angle -= 1,
++            b'[' | b'{' => angle += 1,
++            b']' | b'}' => angle -= 1,
++            b',' if depth == 1 && angle == 0 => { items.push((start, k)); start = k + 1; }
++            _ => {}
++        }
++    }
++    None
++}
++
++fn last_local(item: &str) -> Option<&str> { local_names(item).last().map(|&(_, n)| n).filter(|n| item.trim_end().ends_with(n)) }
++
++struct Func { start: usize, end: usize, name: String }
++
++fn functions(lines: &[String]) -> Vec<Func> {
++    let mut out = Vec::new();
++    let mut cur: Option<(usize, String)> = None;
++    for (i, l) in lines.iter().enumerate() {
++        if l.starts_with("define ") {
++            let at = l.find('@').map(|a| a + 1).unwrap_or(0);
++            let name: String = l[at..].chars().take_while(|c| *c != '(').collect();
++            cur = Some((i, name));
++        } else if l == "}" {
++            if let Some((s, n)) = cur.take() { out.push(Func { start: s, end: i, name: n }); }
++        }
++    }
++    out
++}
++
++fn type_bytes(ty: &str) -> Option<(u32, u32)> {
++    // (bytes, lanes of i32 it spans when word aligned) for the scalar and vector integer / float types a read may use
++    let ty = ty.trim();
++    let scalar = |t: &str| -> Option<u32> {
++        Some(match t { "i8" => 1, "i16" | "half" => 2, "i32" | "float" => 4, "i64" | "double" => 8, _ => return None })
++    };
++    if let Some(s) = scalar(ty) { return Some((s, 0)); }
++    let inner = ty.strip_prefix('<')?.strip_suffix('>')?;
++    let (n, t) = inner.split_once(" x ")?;
++    Some((n.trim().parse::<u32>().ok()? * scalar(t.trim())?, 0))
++}
++
++/// The rewrite, or None when the module does not have this shape.
++pub fn rewrite(ll: &str) -> Option<String> {
++    let mut lines: Vec<String> = ll.lines().map(str::to_string).collect();
++    let mut unions: HashMap<String, u32> = HashMap::new();
++    for l in &lines {
++        if let Some((name, rest)) = l.split_once(" = type { <") {
++            if name.starts_with('%') && !name.contains(' ') {
++                if let Some(k) = rest.strip_suffix(" x i32> }").and_then(|k| k.parse::<u32>().ok()) { unions.insert(name.to_string(), k); }
++            }
++        }
++    }
++    if unions.is_empty() { return None; }
++    let mut done = 0usize;
++    let mut seen: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
++    'again: loop {
++        let funcs = functions(&lines);
++        for f in &funcs {
++            for i in f.start + 1..f.end {
++                let Some(a) = def_name(&lines[i]) else { continue };
++                if !seen.insert((f.name.clone(), a.to_string())) { continue; }
++                let Some(rest) = lines[i].trim_start().strip_prefix(&format!("{a} = alloca ")) else { continue };
++                let ty = rest.split(',').next().unwrap_or("").trim();
++                let Some(&k) = unions.get(ty) else { continue };
++                if let Some(plan) = plan(&lines, &funcs, f, i, a, ty, k, done) {
++                    apply(&mut lines, plan);
++                    done += 1;
++                    continue 'again;
++                }
++            }
++        }
++        break;
++    }
++    if done == 0 { return None; }
++    let mut out = lines.join("\n");
++    if ll.ends_with('\n') { out.push('\n'); }
++    Some(out)
++}
++
++struct Plan {
++    caller_call: usize,
++    call_close: usize,
++    value: String,
++    k: u32,
++    callee_sig: usize,
++    sig_close: usize,
++    entry_insert: usize,
++    uv: String,
++    arr: String,
++    edits: Vec<(usize, Vec<String>)>,
++}
++
++#[allow(clippy::too_many_arguments)]
++fn plan(lines: &[String], funcs: &[Func], f: &Func, at: usize, a: &str, ty: &str, k: u32, n: usize) -> Option<Plan> {
++    // the caller: the alloca's uses
++    let (mut gep, mut store, mut call): (Option<(usize, String)>, Option<(usize, String)>, Option<usize>) = (None, None, None);
++    let mut lifetime_casts: Vec<String> = Vec::new();
++    for j in f.start + 1..f.end {
++        if j == at { continue; }
++        let l = lines[j].trim_start();
++        if !mentions(l, a) && !lifetime_casts.iter().any(|c| mentions(l, c)) { continue; }
++        if let Some(d) = def_name(l) {
++            if l == format!("{d} = getelementptr inbounds {ty}, ptr {a}, i64 0, i32 0") { if gep.is_some() { return None; } gep = Some((j, d.to_string())); continue; }
++            if l == format!("{d} = bitcast ptr {a} to ptr") { lifetime_casts.push(d.to_string()); continue; }
++        }
++        if l.starts_with("call void @llvm.lifetime.") { continue; }
++        if l.contains(" call ") || l.starts_with("call ") || l.contains("= call ") || l.contains("tail call ") {
++            if lifetime_casts.iter().any(|c| mentions(l, c)) && !mentions(l, a) { return None; }
++            if call.is_some() { return None; }
++            call = Some(j);
++            continue;
++        }
++        if let Some((_, g)) = &gep {
++            if l.starts_with("store ") && mentions(l, g) { continue; }
++        }
++        return None;
++    }
++    let (gj, g) = gep?;
++    // the one store through the member pointer, and nothing else through it
++    for j in f.start + 1..f.end {
++        if j == gj || !mentions(&lines[j], &g) { continue; }
++        let l = lines[j].trim_start();
++        let prefix = format!("store <{k} x i32> ");
++        let Some(rest) = l.strip_prefix(&prefix) else { return None };
++        let (v, tail) = rest.split_once(", ")?;
++        if !tail.starts_with(&format!("ptr {g},")) && tail != format!("ptr {g}") { return None; }
++        if store.is_some() { return None; }
++        store = Some((j, v.to_string()));
++    }
++    let (sj, value) = store?;
++    let cj = call?;
++    if !(sj < cj) || (sj + 1..cj).any(|j| is_label(&lines[j])) { return None; }
++    if !value.starts_with('%') && !value.starts_with('<') { return None; }
++    // the call: its callee, the argument position of the alloca
++    let cl = &lines[cj];
++    let at_sign = cl.find("call ")?;
++    let callee_at = cl[at_sign..].find('@')? + at_sign;
++    let open = cl[callee_at..].find('(')? + callee_at;
++    let callee = &cl[callee_at + 1..open];
++    if !cl.contains(&format!("call fastcc ")) && !cl.contains("call ") { return None; }
++    let (_, call_close, items) = arg_span(cl, open)?;
++    let pos: Vec<usize> = items.iter().enumerate().filter(|(_, &(s, e))| last_local(&cl[s..e]) == Some(a)).map(|(p, _)| p).collect();
++    if pos.len() != 1 || items.iter().filter(|&&(s, e)| mentions(&cl[s..e], a)).count() != 1 { return None; }
++    let pos = pos[0];
++    // the callee: internal, defined here, called once in the whole module
++    let cf = funcs.iter().find(|g| g.name == callee)?;
++    let sig = &lines[cf.start];
++    if !sig.starts_with("define internal ") { return None; }
++    let calls = lines.iter().filter(|l| l.contains(&format!("@{callee}("))).count();
++    if calls != 2 { return None; }   // its definition and this call
++    let sopen = sig.find(&format!("@{callee}("))? + callee.len() + 1;
++    let (_, sig_close, params) = arg_span(sig, sopen)?;
++    let &(ps, pe) = params.get(pos)?;
++    let p = last_local(&sig[ps..pe])?.to_string();
++    if !sig[ps..pe].trim_start().starts_with("ptr ") { return None; }
++    // in the callee: every value derived from the parameter, with the byte offset when it is a constant
++    #[derive(Clone)]
++    enum D { Const(u32), Bytes }
++    let mut derived: HashMap<String, D> = HashMap::new();
++    derived.insert(p.clone(), D::Const(0));
++    let body = cf.start + 1..cf.end;
++    let mut changed = true;
++    while changed {
++        changed = false;
++        for j in body.clone() {
++            let l = lines[j].trim_start();
++            let Some(d) = def_name(l) else { continue };
++            if derived.contains_key(d) { continue; }
++            let rhs = &l[d.len() + 3..];
++            if let Some(src) = rhs.strip_prefix("bitcast ptr ").and_then(|r| r.strip_suffix(" to ptr")) {
++                if let Some(o) = derived.get(src).cloned() { derived.insert(d.to_string(), o); changed = true; }
++                continue;
++            }
++            let g = rhs.strip_prefix("getelementptr inbounds ").or_else(|| rhs.strip_prefix("getelementptr "));
++            let Some(g) = g else {
++                // a pointer phi / select over the block is outside this shape
++                if (rhs.starts_with("phi ptr") || rhs.starts_with("select ")) && derived.keys().any(|x| mentions(rhs, x)) { return None; }
++                continue;
++            };
++            let parts: Vec<&str> = g.split(", ").collect();
++            if parts.len() < 3 { continue; }
++            let base = parts[1].strip_prefix("ptr ").unwrap_or("");
++            let Some(bo) = derived.get(base).cloned() else { continue };
++            let src_ty = parts[0];
++            let idx: Vec<Option<i64>> = parts[2..].iter().map(|x| x.split(' ').nth(1).and_then(|v| v.parse::<i64>().ok())).collect();
++            let off = match (&bo, src_ty) {
++                (D::Const(b), t) if t == ty && idx.len() >= 2 && idx[0] == Some(0) && idx[1] == Some(0) => {
++                    match idx.len() { 2 => Some(*b), 3 => idx[2].map(|c| b + 4 * c as u32), _ => None }
++                }
++                (D::Const(b), "i8") if idx.len() == 1 => idx[0].map(|c| b + c as u32),
++                _ => None,
++            };
++            derived.insert(d.to_string(), off.map(D::Const).unwrap_or(D::Bytes));
++            changed = true;
++        }
++    }
++    let uv = format!("%uv.view{n}");
++    let arr = format!("%ub.view{n}");
++    let bytes = 4 * k;
++    let mut edits: Vec<(usize, Vec<String>)> = Vec::new();
++    for j in body.clone() {
++        let l = lines[j].trim_start();
++        let users: Vec<String> = derived.keys().filter(|x| mentions(l, x)).cloned().collect();
++        if users.is_empty() { continue; }
++        let d = def_name(l);
++        if let Some(d) = d {
++            if derived.contains_key(d) && d != p {
++                let rhs = &l[d.len() + 3..];
++                // a cast of the parameter itself becomes a cast of the byte copy (its byte views and the pointer passed on)
++                if rhs == format!("bitcast ptr {p} to ptr") { edits.push((j, vec![format!("  {d} = bitcast ptr {arr} to ptr")])); continue; }
++                // typed geps / casts at a constant offset are read below as lanes; their own line may stay only if every
++                // use is a load handled below, else the base must already point into the copy
++                // a byte view straight off the parameter reads the copy; any other view of it at a computed offset
++                // is outside this shape
++                if rhs.contains(&format!("ptr {p},")) && !matches!(derived.get(d), Some(D::Const(_))) {
++                    if !rhs.starts_with("getelementptr inbounds i8,") && !rhs.starts_with("getelementptr i8,") { return None; }
++                    edits.push((j, vec![format!("  {d} = {}", rhs.replacen(&format!("ptr {p},"), &format!("ptr {arr},"), 1))]));
++                }
++                continue;
++            }
++            if let Some(rest) = l[d.len() + 3..].strip_prefix("load ") {
++                let (lty, tail) = rest.split_once(", ptr ")?;
++                let addr = tail.split(',').next()?.trim();
++                match derived.get(addr) {
++                    Some(D::Const(off)) => {
++                        let (size, _) = type_bytes(lty)?;
++                        let mut v = Vec::new();
++                        if off % 4 == 0 && size % 4 == 0 && off + size <= bytes {
++                            let w = size / 4;
++                            if w == 1 {
++                                v.push(format!("  {d}.lane = extractelement <{k} x i32> {uv}, i64 {}", off / 4));
++                                v.push(if lty == "i32" { format!("  {d} = or i32 {d}.lane, 0") } else { format!("  {d} = bitcast i32 {d}.lane to {lty}") });
++                            } else {
++                                let mask: Vec<String> = (0..w).map(|x| format!("i32 {}", off / 4 + x)).collect();
++                                v.push(format!("  {d}.lanes = shufflevector <{k} x i32> {uv}, <{k} x i32> poison, <{w} x i32> <{}>", mask.join(", ")));
++                                v.push(format!("  {d} = bitcast <{w} x i32> {d}.lanes to {lty}"));
++                            }
++                        } else if size < 4 && (off % 4) + size <= 4 && matches!(lty, "i8" | "i16") {
++                            v.push(format!("  {d}.lane = extractelement <{k} x i32> {uv}, i64 {}", off / 4));
++                            v.push(format!("  {d}.sh = lshr i32 {d}.lane, {}", 8 * (off % 4)));
++                            v.push(format!("  {d} = trunc i32 {d}.sh to {lty}"));
++                        } else { return None; }
++                        edits.push((j, v));
++                        continue;
++                    }
++                    Some(D::Bytes) => continue,       // a read of the copy
++                    None => {}
++                }
++            }
++        }
++        // anything else that names the block: no store through it; a call only into a readonly parameter
++        if l.starts_with("store ") { return None; }
++        if l.contains("call ") {
++            if l.contains("@llvm.lifetime.") { continue; }
++            let ca = l.find('@')?;
++            let co = l[ca..].find('(')? + ca;
++            let target = &l[ca + 1..co];
++            let (_, _, its) = arg_span(l, co)?;
++            let tf = funcs.iter().find(|g| g.name == target)?;
++            let tsig = &lines[tf.start];
++            let to = tsig.find(&format!("@{target}("))? + target.len() + 1;
++            let (_, _, tps) = arg_span(tsig, to)?;
++            for (q, &(s, e)) in its.iter().enumerate() {
++                let item = &l[s..e];
++                if users.iter().any(|u| mentions(item, u)) {
++                    let &(ts, te) = tps.get(q)?;
++                    if !tsig[ts..te].contains(" readonly") { return None; }
++                    if users.iter().any(|u| matches!(derived.get(u), Some(D::Const(_))) && last_local(item) == Some(u)
++                        && !lines[body.clone()].iter().any(|x| x.trim_start().starts_with(&format!("{u} = bitcast ptr {p} to ptr")))) { return None; }
++                }
++            }
++            continue;
++        }
++        if d.is_some() && (l.contains("getelementptr") || l.contains("bitcast")) { continue; }
++        return None;
++    }
++    // the dropped typed views: a gep or cast at a constant offset that is not a cast of the parameter itself, whose
++    // every use was a load rewritten above
++    let rewritten: std::collections::HashSet<usize> = edits.iter().map(|e| e.0).collect();
++    for j in body.clone() {
++        let l = lines[j].trim_start();
++        let Some(d) = def_name(l) else { continue };
++        if d == p || !matches!(derived.get(d), Some(D::Const(_))) || rewritten.contains(&j) { continue; }
++        let only_loads = body.clone().filter(|&u| u != j && mentions(&lines[u], d)).all(|u| {
++            rewritten.contains(&u) || def_name(lines[u].trim_start()).is_some_and(|x| matches!(derived.get(x), Some(D::Const(_))))
++        });
++        if !only_loads { return None; }
++        edits.push((j, Vec::new()));
++    }
++    // the helper's entry: after its first label when it has one
++    let mut entry_insert = cf.start + 1;
++    if is_label(&lines[entry_insert]) { entry_insert += 1; }
++    Some(Plan { caller_call: cj, call_close, value, k, callee_sig: cf.start, sig_close, entry_insert, uv, arr, edits })
++}
++
++fn apply(lines: &mut Vec<String>, p: Plan) {
++    let Plan { caller_call, call_close, value, k, callee_sig, sig_close, entry_insert, uv, arr, mut edits } = p;
++    let bytes = 4 * k;
++    let mut copy = vec![format!("  {arr} = alloca [{bytes} x i8], align 16")];
++    for w in 0..k {
++        copy.push(format!("  {arr}.w{w} = extractelement <{k} x i32> {uv}, i64 {w}"));
++        for b in 0..4 {
++            copy.push(format!("  {arr}.s{w}.{b} = lshr i32 {arr}.w{w}, {}", 8 * b));
++            copy.push(format!("  {arr}.t{w}.{b} = trunc i32 {arr}.s{w}.{b} to i8"));
++            copy.push(format!("  {arr}.p{w}.{b} = getelementptr inbounds [{bytes} x i8], ptr {arr}, i64 0, i64 {}", 4 * w + b));
++            copy.push(format!("  store i8 {arr}.t{w}.{b}, ptr {arr}.p{w}.{b}, align 1"));
++        }
++    }
++    edits.sort_by_key(|e| std::cmp::Reverse(e.0));
++    // edits below the insertion point first, from the bottom, so the indices above stay valid
++    let call_line = lines[caller_call].clone();
++    let sig_line = lines[callee_sig].clone();
++    for (j, repl) in edits {
++        lines.splice(j..j + 1, repl);
++    }
++    lines.splice(entry_insert..entry_insert, copy);
++    lines[callee_sig] = format!("{}, <{k} x i32> {uv}{}", &sig_line[..sig_close], &sig_line[sig_close..]);
++    // the caller sits in another function, before or after the callee: find its line again by content
++    if let Some(cj) = lines.iter().position(|l| *l == call_line) {
++        lines[cj] = format!("{}, <{k} x i32> {value}{}", &call_line[..call_close], &call_line[call_close..]);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    const SAMPLE: &str = "%union.B = type { <4 x i32> }\n\
++define void @k(ptr addrspace(1) %in, ptr addrspace(1) %out, i32 %gid) {\n\
++entry:\n  %blk = alloca %union.B, align 16\n  %0 = bitcast ptr %blk to ptr\n  call void @llvm.lifetime.start.p0(i64 16, ptr nonnull %0)\n\
++  %1 = load <4 x i32>, ptr addrspace(1) %in, align 16\n  %v = getelementptr inbounds %union.B, ptr %blk, i64 0, i32 0\n\
++  store <4 x i32> %1, ptr %v, align 16\n  %call = call fastcc i32 @h(ptr noundef nonnull %blk, i32 noundef %gid)\n  ret void\n}\n\
++define internal fastcc i32 @h(ptr noundef readonly captures(none) %blk, i32 noundef %seed) {\n\
++entry:\n  %0 = bitcast ptr %blk to ptr\n  %1 = load i64, ptr %0, align 8\n\
++  %a = getelementptr inbounds %union.B, ptr %blk, i64 0, i32 0, i64 2\n  %2 = bitcast ptr %a to ptr\n  %3 = load <4 x i16>, ptr %2, align 8\n\
++  %6 = bitcast ptr %blk to ptr\n  %o = zext i32 %seed to i64\n  %g = getelementptr inbounds i8, ptr %6, i64 %o\n  %b = load i8, ptr %g, align 1\n  ret i32 0\n}\n";
++
++    #[test]
++    fn passes_the_block_by_value() {
++        let out = rewrite(SAMPLE).expect("rewritten");
++        assert!(out.contains("@h(ptr noundef nonnull %blk, i32 noundef %gid, <4 x i32> %1)"), "{out}");
++        assert!(out.contains("%seed, <4 x i32> %uv.view0)"), "{out}");
++        assert!(out.contains("%1.lanes = shufflevector <4 x i32> %uv.view0, <4 x i32> poison, <2 x i32> <i32 0, i32 1>"), "{out}");
++        assert!(out.contains("%1 = bitcast <2 x i32> %1.lanes to i64"), "{out}");
++        assert!(out.contains("<2 x i32> <i32 2, i32 3>"), "{out}");
++        assert!(out.contains("%6 = bitcast ptr %ub.view0 to ptr"), "{out}");
++        assert!(!out.contains("%a = getelementptr"), "{out}");
++        assert!(out.contains("entry:\n  %ub.view0 = alloca [16 x i8], align 16"), "{out}");
++    }
++
++    #[test]
++    fn leaves_a_written_block_alone() {
++        let w = SAMPLE.replace("  %b = load i8, ptr %g, align 1\n", "  store i8 0, ptr %g, align 1\n");
++        assert!(rewrite(&w).is_none());
++    }
++}

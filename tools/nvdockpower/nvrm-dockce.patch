@@ -1,0 +1,361 @@
+--- x/NVRM.cpp
++++ x/NVRM.cpp
+@@ -47,6 +47,7 @@
+ #define NVRM_SS_KERNEL_ABI 1
+ #include "nvrm_surfshare_abi.h"
+ extern "C" int nvrm_surfshare_rm(struct NVRMSurfShareRm *);
++extern "C" int nvrm_surfshare_cevram(struct NVRMSurfCeVram *p, void *nv);
+ extern "C" int nvrm_surfshare_pageoff(struct NVRMSurfPageoff *, void *nv);
+ extern "C" task_t current_task(void);
+ extern "C" int nvrm_gpuva_alloc(struct NVRMGpuVaRequest *);
+@@ -2786,7 +2787,7 @@
+     }
+     if (fn && p1) {
+         const bool rmCall = fn->isEqualTo(NVRM_GPUVA_FN_ALLOC) || fn->isEqualTo(NVRM_GPUVA_FN_MAP) || fn->isEqualTo(NVRM_GPUVA_FN_FREE)
+-                         || fn->isEqualTo(NVRM_SS_FN_RM) || fn->isEqualTo(NVRM_SS_FN_PAGEOFF);
++                         || fn->isEqualTo(NVRM_SS_FN_RM) || fn->isEqualTo(NVRM_SS_FN_PAGEOFF) || fn->isEqualTo(NVRM_SS_FN_CEVRAM);
+         NvXnuPmUse pmUse(rmCall);
+         struct NVRMGpuVaRequest *g = (struct NVRMGpuVaRequest *)p1;
+         if (fn->isEqualTo(NVRM_GPUVA_FN_ALLOC))
+@@ -2799,6 +2800,8 @@
+             return nvrm_surfshare_rm((struct NVRMSurfShareRm *)p1) ? kIOReturnIOError : kIOReturnSuccess;
+         if (fn->isEqualTo(NVRM_SS_FN_PAGEOFF))
+             return nvrm_surfshare_pageoff((struct NVRMSurfPageoff *)p1, &fNv) ? kIOReturnIOError : kIOReturnSuccess;
++        if (fn->isEqualTo(NVRM_SS_FN_CEVRAM))
++            return nvrm_surfshare_cevram((struct NVRMSurfCeVram *)p1, &fNv) ? kIOReturnIOError : kIOReturnSuccess;
+     }
+     if (fn && fn->isEqualTo(NVRM_DISPLAY_PTRS_FN)) {
+         NVRMDisplayPointers *ptrs = (NVRMDisplayPointers *)p1;
+--- x/accel/nvrm-accel.cpp
++++ x/accel/nvrm-accel.cpp
+@@ -81,6 +81,7 @@
+ #include <sys/sysctl.h>
+ #include <libkern/OSAtomic.h>
+ #include "nv_iop_pixel.h"
++#include "../nvrm_scanoutce.h"
+ #include "nm_hybrid.h"
+ #include "nm_hybrid_abi.h"
+ #include "nm_hybrid_p2p.h"
+@@ -125,6 +126,7 @@
+ static SInt64 gCntFlatHeld;
+ static struct nmh_flat gFlat[5];
+ static int gNmHybridP2P = 0;   // boot-arg nmhybridp2p (nm_hybrid_p2p.h): 0 off, 1 known-good host bridges, 2 forced; default off
++static int gScanoutCe = 0;  // debug.nvaccel_scanout_ce / boot-arg nvdockce=1: copied frames go VRAM -> scan-out on the copy engine (nvAccelScanoutCe)
+ static int gNmHybrid = 0;   // boot-arg nmhybrid (nm_hybrid.h): 0 off, 1 copy, 2 import; default off
+ #ifdef NMX_ACCEL
+ SYSCTL_INT(_debug, OID_AUTO, nmxaccel_headless, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gNvHeadless, 0,
+@@ -1476,6 +1478,7 @@
+ static struct nmh_shadow *nvAccelHybridShadow(unsigned head, unsigned w, unsigned h);
+ static void nvAccelHybridHome(IOService *fb, unsigned head);
+ static void nvAccelIopHome(IOService *fb, unsigned head);
++static bool nvAccelScanoutCe(NVDisplayPipe *pipe, IOService *fb, unsigned head, IOSurface *s);
+ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
+ {
+     if (!gNvIop) return (IOReturn)0xe00002c7;
+@@ -1527,6 +1530,10 @@
+     } else if (s && gNmHybrid >= NMH_IMPORT && nvAccelHybridImport(fb, head, s, gNmHybridP2P ? vm : nullptr)) {
+         OSAddAtomic64(1, &gCntIopSrcSurf); OSAddAtomic64(1, &gCntIopOk); OSAddAtomic64(1, &gCntIopOkHead[head]);
+         return kIOReturnSuccess;
++    } else if (s && gScanoutCe && nvAccelScanoutCe(this, fb, head, s)) {
++        // the copy engine wrote the frame into the scan-out buffer; the CPU touched no pixel
++        OSAddAtomic64(1, &gCntIopSrcSurf); OSAddAtomic64(1, &gCntIopOk); OSAddAtomic64(1, &gCntIopOkHead[head]);
++        return kIOReturnSuccess;
+     } else if (s) {
+         // A copied frame must come from the surface's newest pixels. Copying while they were still only in VRAM put a
+         // stale, one-colour buffer on the panel every other frame: full-screen flicker, 5 of 40 flicker recordings
+@@ -1838,6 +1845,13 @@
+ NVACCEL_CNT(nvaccel_iop_async_drop,    gCntIopAsyncDrop,    "frames dropped because a flip was still in flight past a refresh period");
+ static SInt64 gCntIopLate;
+ NVACCEL_CNT(nvaccel_iop_late,          gCntIopLate,         "frames kept on the panel because the previous flip had not reached it yet (framebuffer answered busy)");
++static SInt64 gCntSceFrames, gCntSceSkips, gCntSceFails, gSceUsAvg, gSceUsMax;
++SYSCTL_INT(_debug, OID_AUTO, nvaccel_scanout_ce, CTLFLAG_RW | CTLFLAG_LOCKED, &gScanoutCe, 0, "1 = the copy engine writes copied frames straight into the scan-out buffer; 0 = the CPU copies them");
++NVACCEL_CNT(nvaccel_scanout_ce_frames, gCntSceFrames, "frames the copy engine wrote into the scan-out buffer");
++NVACCEL_CNT(nvaccel_scanout_ce_skips,  gCntSceSkips,  "frames left to the CPU copy (newest pixels in system memory, other format or size, lock busy)");
++NVACCEL_CNT(nvaccel_scanout_ce_fails,  gCntSceFails,  "copy-engine frames that failed (3 in a row turn it off)");
++NVACCEL_CNT(nvaccel_scanout_ce_us_avg, gSceUsAvg,     "copy-engine time per frame, us, average");
++NVACCEL_CNT(nvaccel_scanout_ce_us_max, gSceUsMax,     "copy-engine time per frame, us, longest");
+ static int gCrcHead = 0;
+ SYSCTL_INT(_debug, OID_AUTO, nvaccel_crc_head, CTLFLAG_RW | CTLFLAG_LOCKED, &gCrcHead, 0, "b85k-crc: which head debug.nvaccel_crc reads");
+ static int nvaccel_crc_sysctl SYSCTL_HANDLER_ARGS;
+@@ -1886,6 +1900,10 @@
+     sysctl_register_oid(&sysctl__debug_nvaccel_iop_late);
+     sysctl_register_oid(&sysctl__debug_nvaccel_iop_ok_h0);      sysctl_register_oid(&sysctl__debug_nvaccel_iop_ok_h1);
+     sysctl_register_oid(&sysctl__debug_nvaccel_iop_ok_h2);      sysctl_register_oid(&sysctl__debug_nvaccel_iop_ok_h3);
++    sysctl_register_oid(&sysctl__debug_nvaccel_scanout_ce);     sysctl_register_oid(&sysctl__debug_nvaccel_scanout_ce_frames);
++    sysctl_register_oid(&sysctl__debug_nvaccel_scanout_ce_skips); sysctl_register_oid(&sysctl__debug_nvaccel_scanout_ce_fails);
++    sysctl_register_oid(&sysctl__debug_nvaccel_scanout_ce_us_avg); sysctl_register_oid(&sysctl__debug_nvaccel_scanout_ce_us_max);
++    { int ce = 0; if (PE_parse_boot_argn("nvdockce", &ce, sizeof ce)) gScanoutCe = ce ? 1 : 0; }
+     { int lv = 0; const int present = PE_parse_boot_argn("nmhybrid", &lv, sizeof lv);
+       gNmHybrid = nmh_level_parse(present, lv);
+       if (present) ALOG("hybrid: switch level %d (boot-arg nmhybrid=%d)%s", gNmHybrid, lv, gNmHybrid ? "" : " -- not 1 or 2, so OFF"); }
+@@ -2697,6 +2715,72 @@
+     if (++gIopCopyHeld[head] > 4) { gIopCopyHeld[head] = 0; return true; }
+     OSAddAtomic64(1, &gCntIopCopySkip);
+     return false;
++}
++
++// The frame's newest pixels are in VRAM and so is the scan-out buffer: the copy engine moves them there in one run
++// (nvrm_ce_copy_vram) instead of VRAM -> staging -> surface -> BAR1 with the CPU. Returns false when the CPU copy must take
++// the frame; asking the framebuffer a second time then is fine (it finds its mark untouched and hands out the same buffer).
++// The surface stays marked "newest in VRAM", as after a zero-copy flip, so a CPU reader still gets its page-off.
++// The accelerator lock is held over the copy, because it keeps the surface's VRAM from being freed; that is shorter than
++// before, when it covered the page-off. It is not held while the framebuffer waits for a vblank.
++static bool nvAccelScanoutCe(NVDisplayPipe *pipe, IOService *fb, unsigned head, IOSurface *s)
++{
++    static unsigned fails, logs;
++    if (fails >= 3 || !pipe || !fb || !s || head >= kNvMaxFB || gIopFlipped[head] || !fb->metaCast("NVRMNVDAFramebuffer")) return false;
++    NVAccel *a = NVAccel::resolve(pipe->fAccel);
++    const unsigned id = s->getSurfaceID();
++    if (!a || s->getPixelFormat() != NV_IOP_FMT_BGRA || !nvSVPend(id, 2, nullptr)) { OSAddAtomic64(1, &gCntSceSkips); return false; }
++    nvSurfWaitReady(id);
++    struct NVRMVramRequest q; nvSVZero(&q, sizeof q); q.version = NVRM_VRAM_ABI_VERSION;
++    if (a->askFramebufferForScanout(&q, fb) != kIOReturnSuccess || !q.handle) { OSAddAtomic64(1, &gCntSceSkips); return false; }
++    struct nvrm_sce_frame f; nvSVZero(&f, sizeof f);
++    f.width = s->getWidth(); f.height = s->getHeight(); f.pitch = s->getBytesPerRow(); f.bgra = 1;
++    f.dstWidth = q.width; f.dstHeight = q.height; f.dstPitch = q.pitch;
++    f.dstHasOffset = (q.flags & NVRM_VRAM_SCANOUT_OFFSET) != 0; f.dst30bit = (q.flags & NVRM_VRAM_SCANOUT_30BIT) != 0;
++    bool locked = false;
++    for (unsigned i = 0; i < 8 && !(locked = nvFamLock(a, true)); i++) IOSleep(1);
++    if (!locked) { OSAddAtomic64(1, &gCntSceSkips); return false; }
++    void *cache = _ZN22IOGraphicsAccelerator223deviceCacheForIOSurfaceEP9IOSurfacej((void *)a, (void *)s, 0);
++    NVResource *res = OSDynamicCast(NVResource, cache ? *(OSObject *volatile *)((unsigned char *)cache + 0x20) : nullptr);
++    NVVidMemory *vm = res ? nvres_vidmem(res) : nullptr;
++    volatile unsigned short *valid = res ? *(unsigned short *volatile *)((volatile unsigned char *)res + kNvResValid) : nullptr;
++    struct NVRMRmHandles h; nvSVZero(&h, sizeof h);
++    struct NVRMSurfCeVram c; nvSVZero(&c, sizeof c);
++    int why = -1;
++    if (vm && vm->fRmHandle && !vm->fScanout && valid && !(valid[0] & 1u) && (valid[6] & 1u) && nvAccelResPluginWrote(res)
++        && nvAccelRmHandles(pipe->fAccel, &h)) {
++        f.vramBytes = vm->fBytes;
++        why = nvrm_sce_check(&f, &c.length);
++    }
++    if (why == NVRM_SCE_OK) {
++        c.version = NVRM_SS_RM_VERSION; c.status = NVRM_SS_OFF; c.kapiDevice = h.kapiDevice;
++        c.kapiSrc = vm->fRmHandle; c.kapiDst = q.handle; c.dstOffset = q.mappedTotal;
++        IOService *nvrm = nvAccelNVRM(pipe->fAccel);
++        const OSSymbol *sym = OSSymbol::withCStringNoCopy(NVRM_SS_FN_CEVRAM);
++        if (nvrm && sym) nvrm->callPlatformFunction(sym, false, &c, nullptr, nullptr, nullptr);
++        if (sym) sym->release();
++    }
++    if (cache) ((OSObject *)cache)->release();
++    nvFamUnlock(a);
++    if (why != NVRM_SCE_OK) {
++        if (logs < 4) { logs++; ALOG("scanout-ce: surface 0x%x left to the CPU copy (reason %d)", id, why); }
++        OSAddAtomic64(1, &gCntSceSkips);
++        return false;
++    }
++    if (c.status) {
++        // a copy that timed out may still land later: never again this boot. Anything else gets two more tries.
++        fails = c.status == 0x65u ? 3 : fails + 1;
++        OSAddAtomic64(1, &gCntSceFails);
++        ALOG("scanout-ce: copy of surface 0x%x failed (0x%x after %llu us)%s", id, c.status, c.usec, fails >= 3 ? " -- off, the CPU copies again" : "");
++        return false;
++    }
++    fails = 0;
++    gIopCopyHeld[head] = 0;
++    gSceUsAvg = gSceUsAvg ? (gSceUsAvg * 15 + (SInt64)c.usec) / 16 : (SInt64)c.usec;
++    if ((SInt64)c.usec > gSceUsMax) gSceUsMax = (SInt64)c.usec;
++    if (OSAddAtomic64(1, &gCntSceFrames) == 0)
++        ALOG("scanout-ce: first frame written by the copy engine (%llu bytes at +0x%llx, %llu us)", c.length, c.dstOffset, c.usec);
++    return true;
+ }
+ 
+ // nmflatskip: 64 samples of the surface's system-memory copy. Judged only when that copy is the newest one (no page-off
+--- x/nvrm_pageoff.c
++++ x/nvrm_pageoff.c
+@@ -140,3 +140,101 @@
+     NV_EXIT_RM_RUNTIME(sp, fp);
+     return st;
+ }
++
++// ---- VRAM to VRAM: a composited frame straight into the scan-out buffer (P15 local change, debug.nvaccel_scanout_ce) ----
++// The copy path moved each frame three times: copy engine VRAM -> staging memory (spinning in osDelayUs with the RM locks
++// held), CPU staging -> surface, CPU surface -> VRAM over BAR1. At 3440x1440 and 53 frames/s that was a quarter of a CPU core
++// and about 2 GB/s over PCIe. Both ends are VRAM, so one copy-engine run does it. The locks are held only to submit and to look
++// at the result, never while waiting, and the wait sleeps.
++#include "nvrm_scanoutce.h"
++void nvrm_sleep_us(NvU32 us);
++NV_STATUS nvrm_ce_copy_vram(nv_state_t *nv, NvU32 hClient, NvU32 hSrc, NvU32 hDst, NvU64 dstOffset, NvU64 length, NvU64 *pUsec);
++
++static NV_STATUS _nvrmCeLock(OBJGPU *pGpu)
++{
++    NV_STATUS st = rmapiLockAcquire(API_LOCK_FLAGS_NONE, RM_LOCK_MODULES_OSAPI);
++    if (st != NV_OK) return st;
++    st = rmDeviceGpuLocksAcquire(pGpu, GPUS_LOCK_FLAGS_NONE, RM_LOCK_MODULES_OSAPI);
++    if (st != NV_OK) rmapiLockRelease();
++    return st;
++}
++static void _nvrmCeUnlock(OBJGPU *pGpu)
++{
++    rmDeviceGpuLocksRelease(pGpu, GPUS_LOCK_FLAGS_NONE, NULL);
++    rmapiLockRelease();
++}
++
++static NV_STATUS _nvrmVramSubmitLocked(OBJGPU *pGpu, NvU32 hClient, NvU32 hSrc, NvU32 hDst, NvU64 dstOffset, NvU64 length,
++                                       struct CeUtils **ppCe, NvU64 *pWorkId)
++{
++    MemoryManager *pMemoryManager = GPU_GET_MEMORY_MANAGER(pGpu);
++    RsClient *pClient = NULL;
++    Memory *pSrc = NULL, *pDst = NULL;
++    NV_STATUS st;
++
++    if (pMemoryManager == NULL) return NV_ERR_INVALID_STATE;
++    if (pMemoryManager->pCeUtils == NULL) {
++        st = memmgrInitCeUtils(pMemoryManager, NV_FALSE, NV_TRUE);
++        if (st != NV_OK) return st;
++    }
++    st = serverGetClientUnderLock(&g_resServ, hClient, &pClient);
++    if (st != NV_OK) return st;
++    st = memGetByHandle(pClient, hSrc, &pSrc);
++    if (st != NV_OK) return st;
++    st = memGetByHandle(pClient, hDst, &pDst);
++    if (st != NV_OK) return st;
++    if (pSrc == pDst || memdescGetAddressSpace(pSrc->pMemDesc) != ADDR_FBMEM || memdescGetAddressSpace(pDst->pMemDesc) != ADDR_FBMEM)
++        return NV_ERR_INVALID_ARGUMENT;
++    const NvU64 dstSize = memdescGetSize(pDst->pMemDesc);
++    if (length == 0 || length > memdescGetSize(pSrc->pMemDesc) || dstOffset > dstSize || length > dstSize - dstOffset)
++        return NV_ERR_INVALID_ARGUMENT;
++
++    CEUTILS_MEMCOPY_PARAMS p = {0};
++    p.pSrcMemDesc = pSrc->pMemDesc;  p.srcOffset = 0;
++    p.pDstMemDesc = pDst->pMemDesc;  p.dstOffset = dstOffset;
++    p.length = length;
++    p.flags = NV0050_CTRL_MEMSET_FLAGS_ASYNC;
++    st = ceutilsMemcopy(pMemoryManager->pCeUtils, &p);
++    if (st == NV_OK) { *ppCe = pMemoryManager->pCeUtils; *pWorkId = p.submittedWorkId; }
++    return st;
++}
++
++NV_STATUS nvrm_ce_copy_vram(nv_state_t *nv, NvU32 hClient, NvU32 hSrc, NvU32 hDst, NvU64 dstOffset, NvU64 length, NvU64 *pUsec)
++{
++    static NvU32 usualUs = 0;            // average copy time; only a hint for the first sleep
++    THREAD_STATE_NODE threadState;
++    nvidia_stack_t *sp = NULL;
++    void *fp;
++    struct CeUtils *pCe = NULL;
++    NvU64 workId = 0, t0, us = 0;
++    NV_STATUS st;
++    OBJGPU *pGpu = NV_GET_NV_PRIV_PGPU(nv);
++
++    if (pGpu == NULL) return NV_ERR_INVALID_ARGUMENT;
++    NV_ENTER_RM_RUNTIME(sp, fp);
++    threadStateInit(&threadState, THREAD_STATE_FLAGS_NONE);
++    t0 = osGetMonotonicTimeNs();
++    st = _nvrmCeLock(pGpu);
++    if (st == NV_OK) {
++        st = _nvrmVramSubmitLocked(pGpu, hClient, hSrc, hDst, dstOffset, length, &pCe, &workId);
++        _nvrmCeUnlock(pGpu);
++    }
++    while (st == NV_OK) {
++        NvBool done;
++        nvrm_sleep_us(nvrm_sce_sleep_us(usualUs, (NvU32)us));
++        st = _nvrmCeLock(pGpu);
++        if (st != NV_OK) break;
++        // the caller holds the power gate, so the GPU cannot suspend here; a rebuilt copy channel would still be a new object
++        if (GPU_GET_MEMORY_MANAGER(pGpu)->pCeUtils != pCe) { _nvrmCeUnlock(pGpu); st = NV_ERR_INVALID_STATE; break; }
++        done = ceutilsUpdateProgress(pCe) >= workId;
++        _nvrmCeUnlock(pGpu);
++        us = (osGetMonotonicTimeNs() - t0) / 1000;
++        if (us == 0) us = 1;
++        if (done) { usualUs = usualUs ? (usualUs * 7 + (NvU32)us) / 8 : (NvU32)us; break; }
++        if (us > 500000) st = NV_ERR_TIMEOUT;
++    }
++    if (pUsec) *pUsec = us;
++    threadStateFree(&threadState, THREAD_STATE_FLAGS_NONE);
++    NV_EXIT_RM_RUNTIME(sp, fp);
++    return st;
++}
+--- x/nvrm_scanoutce.h
++++ x/nvrm_scanoutce.h
+@@ -0,0 +1,34 @@
++// nvrm_scanoutce.h: when may the copy engine write a composited frame straight into the scan-out buffer (P15 local change,
++// 2026-12-27, debug.nvaccel_scanout_ce)? Plain C, no kernel types, so tools/nvdockpower/test.c checks it in user space.
++#pragma once
++
++struct nvrm_sce_frame {
++    unsigned long long width, height, pitch;        // the surface
++    unsigned long long vramBytes;                   // the VRAM that holds its newest pixels
++    unsigned int dstWidth, dstHeight, dstPitch;     // the scan-out buffer
++    int dstHasOffset, dst30bit;                     // the framebuffer said where in its allocation the buffer starts / 30-bit
++    int bgra;
++};
++
++// 0 = yes. The copy is one straight run of bytes, so both sides must have the same rows, and an 8-bit BGRA panel.
++enum { NVRM_SCE_OK = 0, NVRM_SCE_FORMAT, NVRM_SCE_SIZE, NVRM_SCE_PITCH, NVRM_SCE_BYTES, NVRM_SCE_OLDFB };
++static inline int nvrm_sce_check(const struct nvrm_sce_frame *f, unsigned long long *length)
++{
++    if (!f->bgra || f->dst30bit) return NVRM_SCE_FORMAT;
++    if (!f->dstHasOffset) return NVRM_SCE_OLDFB;     // an NVRMFB that does not report the offset: B's frames would land in A
++    if (!f->width || !f->height || f->width > 16384 || f->height > 16384) return NVRM_SCE_SIZE;
++    if (f->width != f->dstWidth || f->height != f->dstHeight) return NVRM_SCE_SIZE;
++    if (f->pitch != f->dstPitch || f->pitch < 4 * f->width || (f->pitch & 3)) return NVRM_SCE_PITCH;
++    const unsigned long long len = f->pitch * f->height;
++    if (len > f->vramBytes) return NVRM_SCE_BYTES;
++    *length = len;
++    return NVRM_SCE_OK;
++}
++
++// How long to sleep before looking at the copy again: most of the usual copy time at once, then short steps.
++static inline unsigned nvrm_sce_sleep_us(unsigned usualUs, unsigned spentUs)
++{
++    if (usualUs > 4000) usualUs = 4000;
++    if (spentUs == 0 && usualUs > 200) return usualUs * 3 / 4;
++    return 100;
++}
+--- x/nvrm_surfshare.cpp
++++ x/nvrm_surfshare.cpp
+@@ -66,3 +66,25 @@
+     p->usec = us;
+     return 0;
+ }
++
++// A frame from the surface's VRAM into the scan-out buffer, both on the GPU (nvrm_ce_copy_vram). Returns when it is there.
++extern "C" NV_STATUS nvrm_ce_copy_vram(void *nv, NvU32 hClient, NvU32 hSrc, NvU32 hDst, NvU64 dstOffset, NvU64 length, NvU64 *pUsec);
++extern "C" int nvrm_surfshare_cevram(struct NVRMSurfCeVram *p, void *nv)
++{
++    if (!p || p->version != NVRM_SS_RM_VERSION) { if (p) p->status = NVRM_SS_BAD_VERSION; return 0; }
++    unsigned int c = 0, d = 0, s = 0;
++    if (!p->kapiDevice || !p->kapiSrc || !p->kapiDst || !nvrm_kapi_dev_handles(p->kapiDevice, &c, &d, &s) || !c) { p->status = NVRM_SS_OFF; return 0; }
++    const unsigned int src = nvrm_kapi_mem_handle(p->kapiSrc), dst = nvrm_kapi_mem_handle(p->kapiDst);
++    if (!src || !dst) { p->status = NVRM_SS_NO_VRAM; return 0; }
++    NvU64 us = 0;
++    p->status = nvrm_ce_copy_vram(nv, c, src, dst, p->dstOffset, p->length, &us);
++    p->usec = us;
++    return 0;
++}
++// Gives the CPU away for about `us` microseconds. os_delay_us spins, os_delay sleeps in whole milliseconds.
++extern "C" void nvrm_sleep_us(NvU32 us)
++{
++    static int never;
++    assert_wait_timeout((event_t)&never, THREAD_UNINT, us, NSEC_PER_USEC);
++    (void)thread_block(THREAD_CONTINUE_NULL);
++}
+--- x/nvrm_surfshare_abi.h
++++ x/nvrm_surfshare_abi.h
+@@ -36,6 +36,14 @@
+ #define NVACCEL_SS_FN   "nvSurfVram"
+ #define NVRM_SS_FN_PAGEOFF "nvSurfPageoff"
+ #define NVRM_SS_FN_RM   "nvSurfShareRm"
++#define NVRM_SS_FN_CEVRAM "nvSurfCeVram"   /* copy engine, VRAM to VRAM: a frame into the scan-out buffer */
++struct NVRMSurfCeVram {
++    unsigned int version;
++    unsigned int status;                   /* 0 = copied and finished */
++    void *kapiDevice, *kapiSrc, *kapiDst;
++    unsigned long long dstOffset, length;
++    unsigned long long usec;
++};
+ #define NVRM_SS_RM_VERSION 2u
+ enum { NVRM_SS_RM_SHARE_KAPI = 5 };
+ struct NVRMSurfShareRm {
+--- x/nvrm_vram_abi.h
++++ x/nvrm_vram_abi.h
+@@ -14,6 +14,9 @@
+ // Reply flag of nvScanoutInfo (NVRMVramRequest::flags): the scanout is 30-bit X2B10G10R10, not 8-bit X8R8G8B8. A framebuffer that
+ // never sets it leaves the 8-bit layout, which is what every accelerator assumed before.
+ #define NVRM_VRAM_SCANOUT_30BIT 0x1u
++// nvScanoutInfo's reply says where in `handle`'s allocation the described buffer starts: mappedTotal is that byte offset
++// (0 for the front buffer, the back buffer sits behind it). Without the flag only kva is right for a back buffer.
++#define NVRM_VRAM_SCANOUT_OFFSET 0x2u
+ 
+ #define NVRM_VRAM_BAR1_BUDGET (192ull * 1024ull * 1024ull)
+ 

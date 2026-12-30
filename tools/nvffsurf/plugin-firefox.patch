@@ -1,0 +1,25 @@
+--- a/nvmtl_schedule_policy.h
++++ b/nvmtl_schedule_policy.h
+@@ -12,6 +12,14 @@
+     if (!process) return 0;
+     return strstr(process, "Google Chrome") || strstr(process, "Chromium") || strstr(process, "Microsoft Edge");
+ }
++/* Firefox draws its page tiles (IOSurfaces it reuses all the time) with OpenGL, in "Firefox GPU Helper" or, without that
++   process, in "firefox", and hands them to WindowServer right after glFlush. glFlush waits for "scheduled" only. When another
++   GPU composites the screen (a laptop panel on the Intel GPU), nothing else holds that reader back: it got the tile's previous
++   drawing, black or a piece of another page, and the screen kept it until the next redraw (tools/nvffsurf). */
++static inline int nvmtl_schedule_is_firefox(const char *process)
++{
++    return process && (strstr(process, "Firefox") || !strcmp(process, "firefox"));
++}
+ /* `setting` is NVMTL_SCHEDULE_AFTER_SURFACE_WRITES (may be NULL). Only a single digit 0..3 is an override; anything else
+    is ignored rather than turned into a mode number that no code path knows. */
+ static inline int nvmtl_schedule_after_mode(const char *setting, const char *process)
+@@ -22,6 +30,6 @@
+     /* getprogname() includes the device and role, e.g. SimMetalHost (iPhone 17 Pro: system). */
+     if (process && (!strcmp(process, "SimMetalHost") || !strcmp(process, "SimRenderServer") ||
+                     !strncmp(process, "SimMetalHost (", sizeof("SimMetalHost (") - 1))) return 1;
+-    return nvmtl_schedule_is_chromium_family(process) ? 1 : 3;
++    return nvmtl_schedule_is_chromium_family(process) || nvmtl_schedule_is_firefox(process) ? 1 : 3;
+ }
+ #endif

@@ -1,0 +1,362 @@
+diff -ruN -x *.orig src.orig/NVMTLLibraryLoad.m src/NVMTLLibraryLoad.m
+--- a/NVMTLLibraryLoad.m	2026-12-22 14:30:57
++++ a/NVMTLLibraryLoad.m	2026-12-22 14:35:19
+@@ -102,7 +102,7 @@
+ typedef void (*nvmtl_tglen_fn)(const uint32_t *, uint32_t);
+ static nvmtl_tglen_fn xlate_tglen;
+ typedef uint32_t (*nvmtl_stagein_fn)(const uint32_t *, uint32_t);
+-static nvmtl_stagein_fn xlate_stagein;
++static nvmtl_stagein_fn xlate_stagein, xlate_stagein_ext;
+ static _Thread_local BOOL g_translate_variant_forced;
+ static nvmtl_fc_fn xlate_fc;
+ // One translation per function for every set of function constants (NVMTL_FC_SPEC=1): nvmtl_translate_spec makes a module
+@@ -170,6 +170,7 @@
+         xlate_sampler = (nvmtl_sampler_fn)dlsym(h, "nvmtl_translate_samplers");
+         xlate_tglen = (nvmtl_tglen_fn)dlsym(h, "nvmtl_translate_set_threadgroup_lengths");
+         xlate_stagein = (nvmtl_stagein_fn)dlsym(h, "nvmtl_translate_set_kernel_stage_in");
++        xlate_stagein_ext = (nvmtl_stagein_fn)dlsym(h, "nvmtl_translate_set_kernel_stage_in_ext");
+         if (!xlate_tglen) nvlog("translate: no nvmtl_translate_set_threadgroup_lengths in this translator — dynamic threadgroup memory stays unsized (MPS convolutions read zeros)");
+         xlate_fc = (nvmtl_fc_fn)dlsym(h, "nvmtl_translate_fc");
+         xlate_spec = (nvmtl_spec_fn)dlsym(h, "nvmtl_translate_spec");
+@@ -1200,6 +1201,59 @@
+     @synchronized([NSProcessInfo processInfo]) { if (!gTranslateFailures) gTranslateFailures = [NSMutableDictionary new]; gTranslateFailures[key] = why; }
+ }
+ 
++// ---- the stage-in region of a compute kernel ----
++// A kernel can ask for the region its encoder was given (air.stage_in_grid_size / _origin; MoltenVK and Apple's OpenGL run
++// vertex and tessellation-control shaders as such kernels), its stage-in elements start at the region's origin, and an
++// indexed step function reads an index buffer. The translator reads the region, and the bytes a misaligned binding was moved
++// down by (a Vulkan storage buffer starts at a multiple of 16), from two buffers the encoder fills at each dispatch
++// (nvmtlStageInBind:). They take buffer indices this kernel and its layout leave free, highest first.
++static uint32_t nvmtl_air_buffer_mask(const char *ll) {
++    static const char key[] = "!\"air.location_index\", i32 ";
++    uint32_t mask = 0;
++    for (const char *p = ll; (p = strstr(p, key)); ) {
++        const char *line = p; while (line > ll && line[-1] != '\n') line--;
++        const size_t before = (size_t)(p - line);
++        p += sizeof key - 1;
++        if (memmem(line, before, "!\"air.texture\"", 14) || memmem(line, before, "!\"air.sampler\"", 14)) continue;
++        unsigned at = 0, n = 1; if (sscanf(p, "%u, i32 %u", &at, &n) < 1) continue;
++        for (unsigned k = 0; k < n && k < 31 && at < 31 && at + k < 31; k++) mask |= 1u << (at + k);
++    }
++    return mask;
++}
++static BOOL nvmtl_stagein_slots(const char *ll, uint32_t taken, uint8_t *region, uint8_t *moved) {
++    taken |= nvmtl_air_buffer_mask(ll);
++    int got = 0;
++    for (int i = 30; i >= 0 && got < 2; i--) if (!((taken >> i) & 1)) { if (got++) *moved = (uint8_t)i; else *region = (uint8_t)i; }
++    return got == 2;
++}
++static BOOL nvmtl_air_reads_region(const char *ll) { return ll && strstr(ll, "!\"air.stage_in_grid_"); }
++// index: 0, or 1 + the index buffer's Metal index, with bit 8 set for 32-bit indices
++static BOOL nvmtl_stagein_ext_set(uint8_t region, uint8_t moved, uint32_t index) {
++    const uint32_t w[5] = { 2u | 4u | (index ? 1u : 0u), (index >> 8) & 1u, index ? (index & 0xffu) - 1u : 0u, region, moved };
++    return xlate_stagein_ext && xlate_stagein_ext(w, 5) == 2;   // 2: this translator adds the moved bytes back
++}
++// For a module translated as it is (no layout): YES when the translator was told, and the caller clears it afterwards.
++static BOOL nvmtl_stagein_plain_begin(NSString *ll, NSString *stage) {
++    if (![stage isEqualToString:@"kernel"] || !xlate_stagein_ext) return NO;
++    const char *text = ll.UTF8String; uint8_t r = 0, m = 0;
++    return nvmtl_air_reads_region(text) && nvmtl_stagein_slots(text, 0, &r, &m) && nvmtl_stagein_ext_set(r, m, 0);
++}
++static void nvmtl_stagein_end(BOOL set) { if (set) xlate_stagein_ext(NULL, 0); }
++// YES when dispatches of this kernel have to deliver the region (nvmtlStageInBind:).
++BOOL nvmtl_function_stage_in(NVMTLFunction *f) {
++    if (!f) return NO;
++    if (!f->_siState) {
++        uint8_t r = 0, m = 0; BOOL on = NO;
++        if (xlate_stagein_ext && [f->_stage isEqualToString:@"kernel"]) {
++            const char *text = f->_air.UTF8String;
++            on = nvmtl_air_reads_region(text) && nvmtl_stagein_slots(text, 0, &r, &m);
++        }
++        f->_siRegionAt = r; f->_siMovedAt = m;
++        f->_siState = on ? 2 : 1;
++    }
++    return f->_siState == 2;
++}
++
+ NSData *nvmtl_compile_library_entry(NSData *air, NSString *ll, NSString *stage, NSString *name, NSString **error) {
+     if (!air || !ll || !stage || !nvmtl_xlate_ready()) { if(error)*error=@"missing entry or translator"; return nil; }
+     if (air.length >= 20 && *(const uint32_t *)air.bytes == 0x07230203u) return air;
+@@ -1241,7 +1295,10 @@
+                 return nil;
+             }
+             gSpvMiss++;
+-            if (xlate(ll.UTF8String, stage.UTF8String, &spv, &spvn, err, sizeof err) != 0) {
++            const BOOL region = nvmtl_stagein_plain_begin(ll, stage);
++            const int refused = xlate(ll.UTF8String, stage.UTF8String, &spv, &spvn, err, sizeof err);
++            nvmtl_stagein_end(region);
++            if (refused != 0) {
+                 nvlog("library: translate %s (%s) FAILED: %s", name.UTF8String, stage.UTF8String, err);
+                 nvmtl_translate_failure_note(sfKey, @(err));
+                 nvmtl_failed_air_store(name, stage.UTF8String, err, ll);
+@@ -1740,9 +1797,19 @@
+     if (xlate_free) xlate_free(out, out_len);
+     return d;
+ }
++static NSData *nvmtl_translate_with_fc_run(NSString *ll, NSString *stage, const uint32_t *idx, const uint32_t *sizes,
++                                           const uint8_t *const *payloads, size_t n, NSString **err);
+ NSData *nvmtl_translate_with_fc(NSString *ll, NSString *stage, const uint32_t *idx, const uint32_t *sizes,
+                                 const uint8_t *const *payloads, size_t n, NSString **err)
+ {
++    const BOOL region = nvmtl_xlate_ready() && nvmtl_stagein_plain_begin(ll, stage);
++    NSData *d = nvmtl_translate_with_fc_run(ll, stage, idx, sizes, payloads, n, err);
++    nvmtl_stagein_end(region);
++    return d;
++}
++static NSData *nvmtl_translate_with_fc_run(NSString *ll, NSString *stage, const uint32_t *idx, const uint32_t *sizes,
++                                           const uint8_t *const *payloads, size_t n, NSString **err)
++{
+     if (!nvmtl_xlate_ready()) { if (err) *err = @"the AIR->SPIR-V translator is not loaded"; return nil; }
+     if (!xlate_fc) { if (err) *err = @"this translator has no nvmtl_translate_fc — rebuild nvmtl_translate"; return nil; }
+     if (!ll || !stage.length) { if (err) *err = @"no AIR kept for this function"; return nil; }
+@@ -2579,8 +2646,25 @@
+     }
+ }
+ 
++static NSData *nvmtl_translate_variant_run(NVMTLFunction *fn, NSDictionary *states, NSDictionary *tgLen, NSString **err);
++// Every translation of a kernel carries its stage-in: a variant for threadgroup lengths or samplers read the attributes
++// tightly packed otherwise, as if the pipeline had no stage-input descriptor.
+ NSData *nvmtl_translate_variant_uncached(NVMTLFunction *fn, NSDictionary *states, NSDictionary *tgLen, NSString **err) {
+     if (!states.count && !tgLen.count && !g_translate_variant_forced) return fn->_spirv;
++    BOOL layout = NO, region = NO;
++    if (nvmtl_xlate_ready() && [fn->_stage isEqualToString:@"kernel"]) {
++        if (fn->_siWords.length && xlate_stagein) {
++            layout = xlate_stagein(fn->_siWords.bytes, (uint32_t)(fn->_siWords.length / 4)) != 0;
++            if (!layout) { if (err) *err = @"the translator refused the stage-input layout (a format, step function or count it does not carry)"; return nil; }
++        }
++        if (nvmtl_function_stage_in(fn)) region = nvmtl_stagein_ext_set(fn->_siRegionAt, fn->_siMovedAt, fn->_siIndex);
++    }
++    NSData *d = nvmtl_translate_variant_run(fn, states, tgLen, err);
++    if (layout) xlate_stagein(NULL, 0);
++    nvmtl_stagein_end(region);
++    return d;
++}
++static NSData *nvmtl_translate_variant_run(NVMTLFunction *fn, NSDictionary *states, NSDictionary *tgLen, NSString **err) {
+     if (!fn->_air || !nvmtl_xlate_ready()) { if(err)*err=@"specialization has no AIR or translator";return nil; }
+     if (states.count && !xlate_sampler) { if(err)*err=@"sampler specialization has no translator";return nil; }
+     if (tgLen.count && !xlate_tglen) { if(err)*err=@"this translator cannot size threadgroup memory";return nil; }
+@@ -2640,8 +2724,10 @@
+ NSData *nvmtl_translate_variant(NVMTLFunction *fn, NSDictionary *states, NSDictionary *tgLen, NSString **err) {
+     if (!states.count && !tgLen.count) return fn->_spirv;
+     if (!fn->_air || !nvmtl_xlate_ready()) return nvmtl_translate_variant_uncached(fn,states,tgLen,err);
+-    NSDictionary *config=@{@"stage":fn->_stage ?: @"",@"entry":fn->_fname ?: @"",
+-        @"constants":fn->_fc ?: @{},@"samplers":states ?: @{},@"threadgroup":tgLen ?: @{}};
++    NSMutableDictionary *config=[@{@"stage":fn->_stage ?: @"",@"entry":fn->_fname ?: @"",
++        @"constants":fn->_fc ?: @{},@"samplers":states ?: @{},@"threadgroup":tgLen ?: @{}} mutableCopy];
++    if (nvmtl_function_stage_in(fn) || fn->_siWords)   // the same kernel with another layout is another module
++        config[@"stagein"]=[NSString stringWithFormat:@"%@:%x:%u:%u",[fn->_siWords base64EncodedStringWithOptions:0] ?: @"",fn->_siIndex,fn->_siRegionAt,fn->_siMovedAt];
+     NSData *json=[NSJSONSerialization dataWithJSONObject:config options:NSJSONWritingSortedKeys error:NULL];
+     NVMTLAirDigest *airDigest=nvmtl_air_state(fn->_air);
+     if(!json || !airDigest)return nvmtl_translate_variant_uncached(fn,states,tgLen,err);
+@@ -2793,7 +2879,7 @@
+     nvlog("%s", m.UTF8String);
+     return [NSError errorWithDomain:MTLLibraryErrorDomain code:MTLLibraryErrorCompileFailure userInfo:@{NSLocalizedDescriptionKey: m}];
+ }
+-static NSString *nvmtl_stage_in_words(MTLStageInputOutputDescriptor *sd, NSMutableData *words) {
++static NSString *nvmtl_stage_in_words(MTLStageInputOutputDescriptor *sd, NSMutableData *words, uint32_t *mask, uint32_t *index) {
+     uint32_t a[1 + 16 * 4 + 1 + 31 * 4]; uint32_t n = 1, na = 0; uint32_t bufs[31]; uint32_t nb = 0;
+     for (NSUInteger i = 0; i < 16; i++) {
+         MTLAttributeDescriptor *at = [sd.attributes objectAtIndexedSubscript:i];
+@@ -2809,6 +2895,12 @@
+     for (uint32_t k = 0; k < nb; k++) {
+         MTLBufferLayoutDescriptor *ly = [sd.layouts objectAtIndexedSubscript:bufs[k]];
+         a[n++] = bufs[k]; a[n++] = (uint32_t)ly.stride; a[n++] = (uint32_t)ly.stepFunction; a[n++] = (uint32_t)ly.stepRate;
++        *mask |= 1u << bufs[k];
++        if (ly.stepFunction == MTLStepFunctionThreadPositionInGridXIndexed || ly.stepFunction == MTLStepFunctionThreadPositionInGridYIndexed) {
++            if (sd.indexBufferIndex >= 31) return [NSString stringWithFormat:@"stage-in index buffer %lu", (unsigned long)sd.indexBufferIndex];
++            *mask |= 1u << sd.indexBufferIndex;
++            *index = (uint32_t)(1 + sd.indexBufferIndex) | (sd.indexType == MTLIndexTypeUInt32 ? 0x100u : 0u);
++        }
+     }
+     [words appendBytes:a length:n * sizeof a[0]];
+     return nil;
+@@ -2819,28 +2911,32 @@
+     if (err) *err = nil;
+     if (!sd || !fn || getenv("NVMTL_NO_KERNEL_STAGE_IN")) return fn;
+     if (!fn->_air.length || fn->_needsLink) return fn;     // linked kernels were translated by the linker; not carried here
+-    NSMutableData *words = [NSMutableData new];
+-    NSString *bad = nvmtl_stage_in_words(sd, words);
++    NSMutableData *words = [NSMutableData new]; uint32_t mask = 0, index = 0;
++    NSString *bad = nvmtl_stage_in_words(sd, words, &mask, &index);
+     if (bad) { if (err) *err = nvmtl_stagein_err([NSString stringWithFormat:@"compute stage-in: %@", bad]); return nil; }
+     if (!words.length) return fn;
+     if (!nvmtl_xlate_ready() || !xlate_stagein) {
+         if (err) *err = nvmtl_stagein_err(@"compute stage-in: this translator has no nvmtl_translate_set_kernel_stage_in - rebuild nvmtl_translate");
+         return nil;
+     }
+-    NSString *key = [NSString stringWithFormat:@"stagein:%lu:%@:%@:%@", (unsigned long)fn->_air.hash, fn->_fname, [words base64EncodedStringWithOptions:0], fn->_fc ?: @""];
++    NVMTLFunction *sf = [NVMTLFunction new];
++    sf->_fname = fn->_fname; sf->_stage = fn->_stage; sf->_air = fn->_air; sf->_fc = fn->_fc;
++    sf->_lib = fn->_lib; sf->_fcv = fn->_fcv; sf->_specName = fn->_specName; sf->_needsLink = NO;
++    sf->_siWords = words; sf->_siIndex = index; sf->_siMask = mask;
++    // The region and the moved bytes, for every kernel with attributes. Without two free buffer indices, or with a translator that
++    // does not know them, the kernel is translated as before; one that needs them is then refused with the translator's reason.
++    const char *text = fn->_air.UTF8String;
++    sf->_siState = xlate_stagein_ext && strstr(text, "!\"air.stage_in") && nvmtl_stagein_slots(text, mask, &sf->_siRegionAt, &sf->_siMovedAt) ? 2 : 1;
++    NSString *key = [NSString stringWithFormat:@"stagein:%lu:%@:%@:%@:%x:%u:%u", (unsigned long)fn->_air.hash, fn->_fname, [words base64EncodedStringWithOptions:0], fn->_fc ?: @"",
++                     index, sf->_siRegionAt, sf->_siMovedAt];
+     static NSMutableDictionary *memo; static dispatch_once_t once; dispatch_once(&once, ^{ memo = [NSMutableDictionary new]; });
+     NSData *spirv;
+     @synchronized (memo) { spirv = memo[key]; }
+     if (!spirv) {
+-        if (!xlate_stagein(words.bytes, (uint32_t)(words.length / 4))) {
+-            if (err) *err = nvmtl_stagein_err(@"compute stage-in: the translator refused the stage-input layout (a format, step function or count it does not carry)");
+-            return nil;
+-        }
+         NSString *why = nil;
+         g_translate_variant_forced = YES;
+-        spirv = nvmtl_translate_variant_uncached(fn, @{}, @{}, &why);
++        spirv = nvmtl_translate_variant_uncached(sf, @{}, @{}, &why);
+         g_translate_variant_forced = NO;
+-        xlate_stagein(NULL, 0);
+         if (!spirv) {
+             if (err) *err = nvmtl_stagein_err([NSString stringWithFormat:@"compute stage-in: translating \"%@\" with the layout failed: %@", fn->_fname, why ?: @"unknown"]);
+             return nil;
+@@ -2848,9 +2944,7 @@
+         @synchronized (memo) { memo[key] = spirv; }
+         nvlog("compute stage-in: \"%s\" translated with %lu word(s) of layout -> %lu B", fn->_fname.UTF8String, (unsigned long)(words.length / 4), (unsigned long)spirv.length);
+     }
+-    NVMTLFunction *sf = [NVMTLFunction new];
+-    sf->_spirv = spirv; sf->_fname = fn->_fname; sf->_stage = fn->_stage; sf->_air = fn->_air; sf->_fc = fn->_fc;
+-    sf->_lib = fn->_lib; sf->_fcv = fn->_fcv; sf->_specName = fn->_specName; sf->_needsLink = NO;
++    sf->_spirv = spirv;
+     return sf;
+ }
+ 
+diff -ruN -x *.orig src.orig/NVMTLObjects.h src/NVMTLObjects.h
+--- a/NVMTLObjects.h	2026-12-22 14:30:57
++++ a/NVMTLObjects.h	2026-12-22 14:35:19
+@@ -309,6 +309,14 @@
+ // texture it binds); _levelViews: the one-level views made for it
+ @interface NVMTLCommandBuffer () { @public void **_levelTex; NSMutableDictionary<NSNumber *, NVMTLTexture *> *_levelViews; } @end
+ @interface NVMTLFunction () { @public NSData *_levelPlan; } @end
++// Compute stage-in beyond the attributes (nvmtl_function_stage_in, NVMTLLibraryLoad.m). _siWords: the layout this function was
++// translated with. _siSlots: the two buffer indices the kernel does not use, where each dispatch puts the stage-in region
++// (six words: origin, size) and the bytes misaligned bindings were moved down by (one word per buffer index).
++// _siMask: the buffers the stage-in reads (attributes, index buffer). _siState: 0 not looked at yet, 1 none of this, 2 set.
++@interface NVMTLFunction () { @public NSData *_siWords; uint32_t _siMask; uint32_t _siIndex; uint8_t _siState, _siRegionAt, _siMovedAt; } @end
++BOOL nvmtl_function_stage_in(NVMTLFunction *f);
++// The region the application gave the encoder (setStageInRegion:, or a buffer that holds it).
++@interface NVMTLComputeCommandEncoder () { @public uint32_t _siRegion[6]; BOOL _siRegionSet; NVMTLBuffer *_siRegionBuf; NSUInteger _siRegionOff; } @end
+ @interface NVMTLTexture () { @public nvk_image _stTwin; BOOL _stTwinTried; BOOL _mipsWritten; } @end
+ @interface NVMTLDepthStencilState () { @public NSString *_label; } @end
+ @interface NVMTLSamplerState () { @public NSString *_label; } @end
+diff -ruN -x *.orig src.orig/NVMTLObjects.m src/NVMTLObjects.m
+--- a/NVMTLObjects.m	2026-12-22 14:30:57
++++ a/NVMTLObjects.m	2026-12-22 14:35:19
+@@ -6917,6 +6917,66 @@
+     while (out[0] * out[1] * out[2] > 128 && out[2] % 2 == 0) out[2] /= 2;
+     while (out[0] * out[1] * out[2] > 128 && out[0] > 32 && out[0] % 2 == 0) out[0] /= 2;
+ }
++// The stage-in region and the moved bindings of a kernel that reads them (nvmtl_function_stage_in), right before its dispatch.
++// threads: the grid, the region of an encoder that was given none; NULL for an indirect dispatch. Returns the buffer indices
++// nvmtlStageInRestore: has to bind again as the application left them.
++static NVMTLBuffer *nvmtl_dispatch_bytes(NVMTLCommandBuffer *cb, const void *bytes, size_t len, size_t *off) {
++    NVMTLBuffer *b = nvmtl_bytes_ring(cb, len, off);
++    if (!b) {
++        b = [NVMTLBuffer new]; *off = 0;
++        if (nvmtl_vk_buffer_create(len < 16 ? 16 : len, 1, &b->_b)) return nil;
++        if (!cb->_scratch) cb->_scratch = [NSMutableArray new];
++        [cb->_scratch addObject:b];
++    }
++    if (!b->_b.map) return nil;
++    memcpy((uint8_t *)b->_b.map + *off, bytes, len);
++    return b;
++}
++- (uint32_t)nvmtlStageInBind:(const uint32_t *)threads {
++    NVMTLFunction *f = _ps ? _ps->_function : nil;
++    if (!nvmtl_function_stage_in(f)) return 0;
++    uint32_t moved[31] = { 0 }, back = 0;
++    for (uint32_t m = f->_siMask; m; m &= m - 1) {
++        const uint32_t i = (uint32_t)__builtin_ctz(m);
++        if (!_baN[i] || !(_baOff[i] & 15)) continue;
++        NVMTLBuffer *b = (NVMTLBuffer *)_baObj[i];
++        if (nvmtl_hz_bind_buffer(&_cb->_c, nvmtl_hz_untracked_buf(b), NVMTL_SET_VERTEX, i, &b->_b, _baOff[i] & ~(NSUInteger)15)) continue;
++        moved[i] = (uint32_t)(_baOff[i] & 15); back |= 1u << i;
++    }
++    const uint32_t ra = f->_siRegionAt, ma = f->_siMovedAt;
++    int bad = 0; size_t off = 0;
++    if (_siRegionBuf) {
++        moved[ra] = (uint32_t)(_siRegionOff & 15);
++        bad |= nvmtl_hz_bind_buffer(&_cb->_c, nvmtl_hz_untracked_buf(_siRegionBuf), NVMTL_SET_VERTEX, ra, &_siRegionBuf->_b, _siRegionOff & ~(NSUInteger)15);
++    } else {
++        uint32_t whole[6] = { 0, 0, 0, threads ? threads[0] : 0, threads ? threads[1] : 0, threads ? threads[2] : 0 };
++        if (!threads && !_siRegionSet) { static int said; if (!said++) nvlog("compute stage-in: an indirect dispatch without a stage-in region - its size reads 0"); }
++        NVMTLBuffer *b = nvmtl_dispatch_bytes(_cb, _siRegionSet ? _siRegion : whole, sizeof whole, &off);
++        bad |= !b || nvmtl_hz_bind_buffer(&_cb->_c, 1, NVMTL_SET_VERTEX, ra, &b->_b, off);
++    }
++    NVMTLBuffer *b = nvmtl_dispatch_bytes(_cb, moved, sizeof moved, &off);
++    bad |= !b || nvmtl_hz_bind_buffer(&_cb->_c, 1, NVMTL_SET_VERTEX, ma, &b->_b, off);
++    if (bad) nvlog("compute stage-in: binding the region of \"%s\" FAILED", f->_fname.UTF8String);
++    if (_baN[ra]) back |= 1u << ra;
++    if (_baN[ma]) back |= 1u << ma;
++    return back;
++}
++- (void)nvmtlStageInRestore:(uint32_t)back {
++    for (; back; back &= back - 1) {
++        const uint32_t i = (uint32_t)__builtin_ctz(back);
++        NVMTLBuffer *b = (NVMTLBuffer *)_baObj[i];
++        if (b) nvmtl_hz_bind_buffer(&_cb->_c, _baN[i] == 4 ? 1 : nvmtl_hz_untracked_buf(b), NVMTL_SET_VERTEX, i, &b->_b, _baOff[i]);
++    }
++}
++- (void)setStageInRegion:(MTLRegion)r {
++    const uint32_t w[6] = { (uint32_t)r.origin.x, (uint32_t)r.origin.y, (uint32_t)r.origin.z, (uint32_t)r.size.width, (uint32_t)r.size.height, (uint32_t)r.size.depth };
++    memcpy(_siRegion, w, sizeof w); _siRegionSet = YES; _siRegionBuf = nil;
++}
++// The buffer holds MTLStageInRegionIndirectArguments: the same six words.
++- (void)setStageInRegionWithIndirectBuffer:(id<MTLBuffer>)b indirectBufferOffset:(NSUInteger)off {
++    if (![(id)b isKindOfClass:[NVMTLBuffer class]]) { nvlog("setStageInRegionWithIndirectBuffer: not our buffer - ignored"); return; }
++    nvmtl_retain_resource(_cb, b); _siRegionBuf = (NVMTLBuffer *)b; _siRegionOff = off;
++}
+ - (void)dispatchThreadgroups:(MTLSize)grid threadsPerThreadgroup:(MTLSize)tg {
+     if (_ps && _ps->_sassKernel) {
+         int ran = nvmtl_sass_dispatch(self, grid, tg, 0, !_ps->_sassOnly);
+@@ -6932,6 +6992,7 @@
+     if (nvmtl_trace_on()) { char bufs_[600]; nvmtl_vk_trace_buffers(&_cb->_c, bufs_, sizeof bufs_);
+         nvtrace("DISPATCH %s | threads %ux%ux%u tg %ux%ux%u", (_ps && _ps->_function ? _ps->_function->_fname.UTF8String : NULL) ?: "-", t[0], t[1], t[2], l[0], l[1], l[2]);
+         nvtrace("  BUFS%s", bufs_); }
++    const uint32_t back = [self nvmtlStageInBind:t];
+     [self nvmtlE78Barrier:NO];
+     if (nvmtl_vendor_dispatch_sass(selected, &_cb->_c, t, l) != 0) {
+         uint32_t lr[3]; nvmtl_tg_reshape(_ps, l, lr);
+@@ -6940,6 +7001,7 @@
+         nvmtl_vk_dispatch_key(_ps ? nvmtl_function_spv_fnv(_ps->_function) : 0, _ps ? nvmtl_function_air_key(_ps->_function) : 0);
+         nvmtl_vk_cmd_dispatch_threads(&_cb->_c, &selected->_p, t, lr);
+     }
++    [self nvmtlStageInRestore:back];
+     if (_cb->_stTwins.count) nvmtl_storage_twins_out(_cb);
+ }
+ - (void)dispatchThreads:(MTLSize)threads threadsPerThreadgroup:(MTLSize)tg {
+@@ -6956,6 +7018,7 @@
+     if (nvmtl_trace_on()) { char bufs_[600]; nvmtl_vk_trace_buffers(&_cb->_c, bufs_, sizeof bufs_);
+         nvtrace("DISPATCH %s | threads %ux%ux%u tg %ux%ux%u", (_ps && _ps->_function ? _ps->_function->_fname.UTF8String : NULL) ?: "-", t[0], t[1], t[2], l[0], l[1], l[2]);
+         nvtrace("  BUFS%s", bufs_); }
++    const uint32_t back = [self nvmtlStageInBind:t];
+     [self nvmtlE78Barrier:NO];
+     if (nvmtl_vendor_dispatch_sass(selected, &_cb->_c, t, l) != 0) {
+         uint32_t lr[3]; nvmtl_tg_reshape(_ps, l, lr);
+@@ -6964,6 +7027,7 @@
+         nvmtl_vk_dispatch_key(_ps ? nvmtl_function_spv_fnv(_ps->_function) : 0, _ps ? nvmtl_function_air_key(_ps->_function) : 0);
+         nvmtl_vk_cmd_dispatch_threads(&_cb->_c, &selected->_p, t, lr);
+     }
++    [self nvmtlStageInRestore:back];
+     if (_cb->_stTwins.count) nvmtl_storage_twins_out(_cb);
+ }
+ - (void)setBufferOffset:(NSUInteger)off atIndex:(NSUInteger)i {
+@@ -7127,12 +7191,14 @@
+     if (!selected) { nvlog("indirect dispatch with no valid compute sampler pipeline"); return; }
+     uint32_t l[3] = { (uint32_t)tg.width, (uint32_t)tg.height, (uint32_t)tg.depth };
+     if (nvmtl_vk_tg_reject(l, NULL, _ps && _ps->_function ? _ps->_function->_fname.UTF8String : NULL, selected->_p.lin)) return;
++    const uint32_t back = [self nvmtlStageInBind:NULL];
+     [self nvmtlE78Barrier:YES];
+-    if (![self nvmtlPrepareIndirectImages]) return;
++    if (![self nvmtlPrepareIndirectImages]) { [self nvmtlStageInRestore:back]; return; }
+     nvmtl_cbt_kernel(_cb, selected->_function ? selected->_function->_fname.UTF8String : NULL);
+     nvmtl_vk_dispatch_label(selected->_function ? selected->_function->_fname.UTF8String : NULL);
+     nvmtl_vk_dispatch_key(nvmtl_function_spv_fnv(selected->_function), nvmtl_function_air_key(selected->_function));
+     nvmtl_vk_cmd_dispatch_indirect_tg(&_cb->_c, &selected->_p, &nb->_b, off, l);
++    [self nvmtlStageInRestore:back];
+     if (_cb->_stTwins.count) nvmtl_storage_twins_out(_cb);
+ }
+ // Before an indirect dispatch, every texture the encoder declared with useResource:usage: is brought in for this command

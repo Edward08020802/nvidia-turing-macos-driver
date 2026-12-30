@@ -18,6 +18,7 @@ There are two parts: a from-scratch GSP-RM driver, and fixes for NullMoth's driv
 ./install.sh fetch-deps translator metalfix mst     # clone the upstream sources those builds need
 ./install.sh install translator metalfix gpuprefer mst boost --dry-run
 ./install.sh install translator metalfix gpuprefer mst boost
+./install.sh fetch-deps driver && ./install.sh install driver --dry-run   # every Metal fix in one build
 ./install.sh uninstall mst                          # or: uninstall all
 ```
 
@@ -31,6 +32,7 @@ with its own installer first):
 | `gpuprefer` | run an app on the NVIDIA GPU (`--steam`: every installed Steam game) |
 | `mst` | NVRMFB with the DisplayPort MST fix and the copy-path double buffer |
 | `boost` | `BOOST=apps`: WindowServer no longer holds the GPU at full clocks |
+| `driver` | every Metal plugin and translator fix of `tools/nvplugin` in one build, with `gpuprefer`'s library; replaces `translator` and `metalfix`; needs Rust |
 | `rtd3` | status only; install it with `tools/nvrtd3/build32.sh` and `install32.sh` |
 
 **OpenCore components** (change one OpenCore folder):
@@ -47,7 +49,7 @@ How it works:
 - **Your scripts do the work.** The nullmoth fixes are installed by this repository's own scripts. Before writing
   anything, they check the exact nullmoth 3.2 build: the unpatched sources must rebuild the shipped binaries bit
   for bit. They keep the stock files, so `uninstall` puts them back.
-- **Install from a second boot entry.** The `metalfix`, `mst` and `boost` installs refuse to run unless the boot
+- **Install from a second boot entry.** The `metalfix`, `mst`, `boost` and `driver` installs refuse to run unless the boot
   came through a test OpenCore entry (`nvtest=1` in the boot-args). `--any-boot` allows them anyway if you have no
   second entry. Uninstalling works from any boot.
 - **Point it at nullmoth's package.** Nullmoth's unpacked package is read from `~/Downloads/nullmoth-3.2/x/pkgroot`;
@@ -117,6 +119,16 @@ plugin) runs this GPU with Metal. These folders hold changes made for the P15 on
 | `tools/nvdpmst/` | NVRMFB.kext rebuilt with a DisplayPort MST fix (monitor behind a USB-C dock) and double-buffered scanout for the copy path (no tearing) |
 | `tools/nvrtd3/` | runtime power-off of the T2000 (RTD3) and lazy plugin start; `acpi/SSDT-NVSBN.dsl` |
 | `tools/nvmtl32/` | Metal plugin fix for 3.2 (apps such as Messages crashed in `objc_getClassList`) |
+| `tools/nvplugin/` | builds, tests and installs the Metal plugin and translator with all fixes below (`plugin.series`, `translator.series` = the patch order) |
+| `tools/nvffsurf/` | Firefox: no more black or old areas on a screen driven by the Intel GPU (its tiles were shown before the GPU had drawn them) |
+| `tools/nvsurfin/` | WindowServer no longer uploads whole video frames again when BAR1 is full (laggy external monitor during video) |
+| `tools/nvtex/` | textures: writes to mip levels, shadow compare, cube gather, LOD clamps, A8 and BGR5A1 formats |
+| `tools/nvtess/` | compute stage-in: tessellation in MoltenVK games (Transport Fever 2) and in OpenGL |
+| `tools/nvpass/` | drawing passes whose pipeline and pass do not have the same attachments |
+| `tools/nvxsurf/` | iOS Simulator on the NVIDIA GPU: finished surfaces and partial redraws |
+| `tools/nvdockpower/` | external monitor: one GPU copy per frame instead of three copies (CPU 7.6 -> 4.7 W; boot-arg `nvdockce=1`), without black flashes or stutter |
+| `tools/nvaudioplug/` | P15AudioPlug.kext: hides the NVIDIA HDMI/DP sound outputs that have nothing plugged in (new, little tested) |
+| `tools/nvdec264/` | H.264 hardware decoding with about a quarter of the CPU load |
 | `tools/xlate/` | AIR-to-SPIR-V translator fixes: GL multisample fetches, texture units, tessellation (patches for 2.9 and 3.2; `build32-pub.sh` builds the 3.2 one from nullmoth's source) |
 | `tools/gpuprefer/` | run an app (for example a Steam game) on the NVIDIA GPU instead of the Intel one |
 | `tools/nvwindow/` | `NVWindowReserve.efi`: OpenCore driver that reserves the systemd-boot image pages behind `pmap_recycle_page` panics after wake |
@@ -128,9 +140,9 @@ plugin) runs this GPU with Metal. These folders hold changes made for the P15 on
 | `tools/kcre/` | disassemble a kext inside a kernel collection, with its symbols (panic analysis) |
 | `install.sh`, `tools/installer/` | the installer (see Installing) |
 
-The `.patch` files in `tools/nvdpmst`, `tools/nvrtd3` and `tools/nvmtl32` change NullMoth's code, so they are
+The `.patch` files for NullMoth's kexts and Metal plugin change NullMoth's code, so they are
 under NullMoth's PolyForm Noncommercial 1.0.0 license and may only be used for noncommercial purposes. The
-patches in `tools/xlate/patches` change NullMoth's translator and are LGPL-3.0-or-later. Each folder has a
+patches in `tools/xlate/patches` and the `translator-*.patch` files change NullMoth's translator and are LGPL-3.0-or-later. Each folder has a
 `LICENSE.md` that says which files are which. NullMoth's source and packages are not included: download them
 from NullMoth.
 

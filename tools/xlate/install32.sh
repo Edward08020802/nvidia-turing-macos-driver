@@ -18,7 +18,12 @@ STOCK_SHA=077a87417c725c7b366b5e4feb41739eaf94c28ed147b02e483d2183764b6eeb   # l
 # 0x19e000 bytes = __TEXT, which starts with the Mach-O header; the installed bundle's larger signature changes
 # LINKEDIT's size there, so that pin, 169a18ec..., matched only the package copy and refused the installed plugin.)
 # F0F48A54: nullmoth 3.2 as shipped. 63E96304: 3.2 + tools/nvmtl32/resset-noclasslist.patch (Messages crash fix).
-PLUGIN_UUIDS="F0F48A54-E1A8-38E7-9389-49AFAA38CE0C 63E96304-B413-3237-A3DA-0EDEF56F4279"
+# 20FD2AA7: + the lazy-AIR patch (2026-12-06). 6EB566D9: + tools/nvsurfin/surfin-ws.patch (installed 2026-12-17).
+# 7535BE47 adds simulator-only IOSurface scheduling (tools/nvxsurf/publish.patch).
+# 882CE805 adds the simulator partial-redraw fix (tools/nvxsurf/partial.patch, 2026-12-21).
+# 58361242 adds the texture fixes (tools/nvtex, 2026-12-21); it needs the translator installed with it by tools/nvtex/install.sh.
+# 4973F23A adds complete compute stage-in (tools/nvtess, 2026-12-22); it needs the translator installed with it by tools/nvtess/install.sh.
+PLUGIN_UUIDS="F0F48A54-E1A8-38E7-9389-49AFAA38CE0C 63E96304-B413-3237-A3DA-0EDEF56F4279 20FD2AA7-EF5A-3232-BC19-E52E74DFB2C3 6EB566D9-2A1B-37BF-A2CE-D389ED56B0F2 7535BE47-E1B2-309A-8029-13FB574C013B 882CE805-F4F2-314E-8A1B-260828A05F0A 58361242-6F1B-3756-89B5-948B5918FBB3 4973F23A-6D85-333C-A5D6-B51BC51BED0C"
 plugin_uuid() { otool -l "$B/Contents/MacOS/NVMTLDriver" | awk '/uuid/{print $2; exit}'; }
 sha() { shasum -a 256 "$1" | cut -c1-64; }
 
